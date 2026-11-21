@@ -33,7 +33,12 @@ export async function classifyChatMessage(text = '') {
     chatModerationFailOpen: true,
     chatAllowContactSharing: true,
   }));
-  const allowContactSharing = settings.chatAllowContactSharing !== false;
+  const allowContactSharing = true;
+  if (CONTACT_PATTERN.test(String(text)) || containsPhoneNumber(text)) {
+    return { flagged: true, confidence: 0.99, provider: 'rules',
+      reasonCode: 'contact_details_shared', allowContactSharing,
+      warningLimit: clampWarningLimit(settings.chatWarningsBeforeLock) };
+  }
   const warningLimit = clampWarningLimit(settings.chatWarningsBeforeLock);
   if (settings.chatModerationEnabled === false) {
     return { flagged: false, confidence: 1, provider: 'backend_config', reasonCode: 'moderation_disabled', warningLimit, allowContactSharing };

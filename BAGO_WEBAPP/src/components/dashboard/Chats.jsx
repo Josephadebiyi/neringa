@@ -402,7 +402,7 @@ export default function Chats({ user, selectedConv, setSelectedConv, onTabChange
         e.preventDefault();
         if (!newMessage.trim() || !selectedConv) return;
         const violation = classifyMessage(newMessage);
-        if (violation) { setWarningType(violation); return; }
+        if (violation) { setWarningType(violation); if (violation === 'abuse') return; }
         setIsSending(true);
         try {
             const res = await api.post(`/api/bago/conversations/${selectedConv._id}/send`, { text: newMessage });
@@ -424,7 +424,7 @@ export default function Chats({ user, selectedConv, setSelectedConv, onTabChange
         const caption = newMessage.trim();
         if (caption) {
             const violation = classifyMessage(caption);
-            if (violation) { setWarningType(violation); return; }
+            if (violation) { setWarningType(violation); if (violation === 'abuse') return; }
         }
         const formData = new FormData();
         formData.append(file.type?.startsWith('image/') ? 'image' : 'file', file);
@@ -742,12 +742,12 @@ export default function Chats({ user, selectedConv, setSelectedConv, onTabChange
                                 }
                                 <div className="flex-1">
                                     <p className="text-xs font-semibold mb-0.5">
-                                        {warningType === 'abuse' ? 'Abusive language detected' : 'Contact sharing not permitted'}
+                                        {warningType === 'abuse' ? 'Abusive language detected' : 'Share contact details safely'}
                                     </p>
                                     <p className="text-xs font-medium leading-relaxed">
                                         {warningType === 'abuse'
                                             ? 'Abusive messages violate Bago\'s guidelines and may result in account suspension.'
-                                            : 'Sharing phone numbers, links, or external contacts is not permitted. All communication must stay within Bago to protect both parties.'
+                                            : 'Only share your phone number or contact details with people you trust. Keep payments and bookings inside Bago to stay protected.'
                                         }
                                     </p>
                                 </div>

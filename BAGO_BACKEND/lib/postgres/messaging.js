@@ -686,33 +686,22 @@ export async function createConversationMessage({
 
     let disclaimer = null;
     if (contactAllowed) {
-      // Show the disclaimer at most once a day per chat so it doesn't flood the conversation.
-      const recent = await client.query(
-        `select 1 from public.messages
-         where conversation_id = $1
-           and metadata->>'enforcementAction' = 'contact_disclaimer'
-           and created_at > timezone('utc', now()) - interval '24 hours'
-         limit 1`,
-        [conversationId],
+      const noticeResult = await client.query(
+        `insert into public.messages (conversation_id, sender_id, content, metadata)
+         values ($1,$2,$3,$4)
+         returning id, conversation_id, sender_id, content, metadata, created_at`,
+        [conversationId, senderId, CONTACT_DISCLAIMER, {
+          type: 'system',
+          system: true,
+          policyNotice: true,
+          enforcementAction: 'contact_disclaimer',
+        }],
       );
-      if (!recent.rows[0]) {
-        const noticeResult = await client.query(
-          `insert into public.messages (conversation_id, sender_id, content, metadata)
-           values ($1,$2,$3,$4)
-           returning id, conversation_id, sender_id, content, metadata, created_at`,
-          [conversationId, senderId, CONTACT_DISCLAIMER, {
-            type: 'system',
-            system: true,
-            policyNotice: true,
-            enforcementAction: 'contact_disclaimer',
-          }],
-        );
-        disclaimer = normalizeMessage({
-          ...noticeResult.rows[0],
-          sender_first_name: 'Bago',
-          sender_last_name: 'Safety',
-        });
-      }
+      disclaimer = normalizeMessage({
+        ...noticeResult.rows[0],
+        sender_first_name: 'Bago',
+        sender_last_name: 'Safety',
+      });
     }
 
     await client.query(
