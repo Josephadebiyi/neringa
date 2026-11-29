@@ -623,8 +623,17 @@ export async function getReviewsForUser(userId) {
       from public.trip_reviews r
       inner join public.trips t on t.traveler_id = $1 and t.id = r.trip_id
       left  join public.profiles p on p.id = r.user_id
-      order by r.created_at desc
-      limit 50
+      UNION ALL
+      SELECT sr.id, sr.rating, sr.comment, sr.created_at, t.from_location, t.to_location,
+        p.first_name AS reviewer_first_name, p.last_name AS reviewer_last_name,
+        p.image_url AS reviewer_image_url, p.selected_avatar AS reviewer_avatar
+      FROM public.shipment_reviews sr
+      JOIN public.shipment_requests req ON req.id = sr.request_id
+      JOIN public.trips t ON t.id = req.trip_id
+      LEFT JOIN public.profiles p ON p.id = sr.reviewer_id
+      WHERE sr.target_user_id = $1 AND sr.reviewer_role = 'traveler'
+      ORDER BY created_at DESC
+      LIMIT 50
     `,
     [userId],
   );

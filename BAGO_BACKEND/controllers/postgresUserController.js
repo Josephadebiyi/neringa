@@ -39,7 +39,6 @@ import { getViewableDocumentUrl } from '../lib/cloudinaryDocuments.js';
 import { sendWelcomeEmail, generateOtpEmailHtml } from '../services/emailNotifications.js';
 import { sendPushNotification } from '../services/pushNotificationService.js';
 import {
-  applyReferralSignupReward,
   getReferralSummary,
 } from '../services/referralService.js';
 
@@ -637,11 +636,9 @@ export async function verifySignupOtp(req, res) {
       await applySignupBonus(newUser.id, decoded.promoCode);
     }
 
-    if (decoded.referredBy) {
-      await applyReferralSignupReward(newUser.id).catch((error) =>
-        console.warn('Referral signup bonus failed:', error.message)
-      );
-    }
+    // Referral rewards are no longer paid at sign-up (Bago 2.0, Phase 0).
+    // The referral link is still recorded through referred_by; cash is earned
+    // only on the referred user's completed deliveries (services/rewardsEngine.js).
 
     const welcomeName = newUser.accountType === 'company'
       ? (newUser.tradingName || newUser.companyName || decoded.firstName)
@@ -1076,9 +1073,6 @@ export async function googleAuth(req, res) {
     }
 
     if (isNewUser) {
-      await applyReferralSignupReward(user.id).catch((error) =>
-        console.warn('Google referral signup bonus failed:', error.message)
-      );
       await sendWelcomeEmail(user.email, user.firstName || 'User', 'google').catch(() => {});
     }
 

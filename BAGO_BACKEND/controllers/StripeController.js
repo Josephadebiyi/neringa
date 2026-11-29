@@ -1,3 +1,5 @@
+import { refundPaidShipmentRequest } from '../services/shipmentRefundService.js';
+import { attachProviderReference, holdCheckoutFunding, releaseCheckoutFunding } from '../services/checkoutFunding.js';
 import { buildAdditionalWeightQuote } from '../services/additionalWeightQuote.js';
 import crypto from 'crypto';
 import { checkTermsAccepted } from './SenderOnboardingController.js';
@@ -1139,6 +1141,8 @@ export function bizumReturnPage(status) {
 }
 
 export async function createStripePaymentIntent(req, res) {
+  let funding = null;
+  let intentCreated = false;
   try {
     const profile = await getProfile(userIdFromReq(req));
     if (!profile) return res.status(404).json({ success: false, message: 'User not found.' });
@@ -1159,9 +1163,40 @@ export async function createStripePaymentIntent(req, res) {
 
     const priced = await quoteStripeBooking(req, profile, booking);
     if (priced.error) return res.status(priced.error.status).json(priced.error.body);
-    const {checkoutQuote, amount} = priced;
+    const {checkoutQuote} = priced;
+    let amount = priced.amount;
     await rememberStripeCheckout(req, profile, booking, checkoutQuote);
 
+    // Bago 2.0: optional shipping credits / wallet balance for a new booking
+    // (not for additional-weight top-ups). Off unless the app asks.
+    if (packageId && !additionalQuote && checkoutQuote && (req.body?.useCredits === true || req.body?.useWallet === true)) {
+      try {
+        funding = await holdCheckoutFunding({
+          userId: profile.id, quote: checkoutQuote, tripId, packageId, travelerId, provider: 'stripe',
+          useCredits: req.body?.useCredits === true, useWallet: req.body?.useWallet === true,
+          walletLimit: req.body?.walletAmount ?? null,
+        });
+      } catch (fundingError) {
+        if (!fundingError.code) throw fundingError;
+        return res.status(fundingError.statusCode || 400).json({ success: false, code: fundingError.code, message: fundingError.message });
+      }
+      const fundingSummary = {
+        checkoutRef: funding.checkout_ref, total: Number(funding.total_amount), credit: Number(funding.credit_amount),
+        wallet: Number(funding.wallet_amount), charge: Number(funding.charge_amount),
+      };
+      if (funding.provider === 'bago_wallet') {
+        return res.json({
+          success: true, fullyFunded: true, paymentProvider: 'bago_wallet', paymentIntentId: null,
+          reference: funding.checkout_ref, checkoutPreview: checkoutQuote, funding: fundingSummary,
+        });
+      }
+      amount = toMinorAmount(funding.charge_amount);
+      req.fundingSummary = fundingSummary;
+    }
+
+    // Web Elements needs neither a native SDK ephemeral key nor IP-based
+    // alternative-method discovery when this checkout explicitly uses cards.
+    const webCardCheckout = req.body?.checkoutClient === 'web' && paymentMethodType === 'card';
     const customerId = await ensureStripeCustomer(profile);
     const ephemeralKey = await createEphemeralKey(customerId);
     const ip = getClientIP(req);
@@ -1182,7 +1217,8 @@ export async function createStripePaymentIntent(req, res) {
       amount,
       currency,
       customer: customerId,
-      metadata: stripeBookingMetadata(req, profile, booking, checkoutQuote, paymentMethodTypes?.[0] || 'card'),
+      metadata: {...stripeBookingMetadata(req, profile, booking, checkoutQuote, paymentMethodTypes?.[0] || 'card'),
+        ...(funding && {bago_funding: funding.checkout_ref, bago_charge: String(Number(funding.charge_amount))})},
     };
     if (paymentMethodTypes) {
       params.payment_method_types = paymentMethodTypes;
@@ -1207,6 +1243,8 @@ export async function createStripePaymentIntent(req, res) {
       const intentKey = crypto.createHash('sha256').update(JSON.stringify(attempt)).digest('hex');
       return requireStripe().paymentIntents.create(attempt, {idempotencyKey: `bago-checkout-${intentKey}`});
     });
+    intentCreated = true;
+    if (funding) await attachProviderReference(funding.id, paymentIntent.id);
     if (shipmentId) {
       await query(
         `
@@ -1266,11 +1304,16 @@ export async function createStripePaymentIntent(req, res) {
       paymentIntentId: paymentIntent.id,
       paymentStatus: paymentIntent.status,
       checkoutPreview: checkoutQuote,
+      ...(req.fundingSummary && { funding: req.fundingSummary, amount: amount / 100 }),
       customerId,
       ephemeralKeySecret: ephemeralKey.secret,
       paymentMethodEligibility,
     });
   } catch (error) {
+    // Return held credits/wallet money if the card payment was never created.
+    if (funding && funding.provider === 'stripe' && !intentCreated) {
+      await releaseCheckoutFunding(funding.id, 'processor_init_failed').catch(() => {});
+    }
     console.error('createStripePaymentIntent failed:', error);
     return res.status(error.statusCode || 500).json({
       success: false,

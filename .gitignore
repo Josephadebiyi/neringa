@@ -233,3 +233,6 @@ credentials.json
 
 # Admin dashboard - kept out of this public repo intentionally.
 ADMIN_NEW/
+
+# Share configuration templates, never real credentials.
+!BAGO_BACKEND/.env.example

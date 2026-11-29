@@ -9,6 +9,7 @@
     "dev": "nodemon server.js",
     "test": "vitest run",
     "test:watch": "vitest",
+    "config:check": "node scripts/checkConfiguration.js",
     "dr:backup": "bash scripts/dr/backup.sh",
     "dr:verify": "bash scripts/dr/verify-latest.sh",
     "dr:restore": "bash scripts/dr/restore.sh"

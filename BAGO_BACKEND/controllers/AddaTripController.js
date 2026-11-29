@@ -1,3 +1,4 @@
+import { submitShipmentReview } from '../services/shipmentReviews.js';
 import crypto from 'crypto';
 import cloudinary from 'cloudinary';
 import { findProfileById } from '../lib/postgres/profiles.js';
@@ -16,6 +17,10 @@ import {
 import { getShipmentRequestById } from '../lib/postgres/shipping.js';
 import { sendNewTripAdminNotification } from '../services/emailNotifications.js';
 import { validateTripInput, isSameRoute } from '../lib/trips/validateTripInput.js';
+import { checkTripRules, normalizeTransport, storedTransport } from '../lib/trips/tripRules.js';
+import { isFeatureEnabled } from '../services/featureFlags.js';
+import { getVehicle, licenceRequirement, vehicleSnapshot } from '../services/vehicleService.js';
+import { query } from '../lib/postgres/db.js';
 import { resourceTypeForMimetype, mimeTypeFromDataUri } from '../lib/cloudinaryDocuments.js';
 
 // Upload base64 travel document to Cloudinary and return the secure URL.
@@ -60,7 +65,9 @@ export const AddAtrip = async (req, res, next) => {
     fromLocation, fromCountry, toLocation, toCountry,
     collectionCity, collectionCountry,
     departureDate, departureDates, arrivalDate, availableKg, travelMeans,
-    pricePerKg, currency, landmark, travelDocument
+    pricePerKg, currency, landmark, travelDocument,
+    // Bago 2.0 (new apps only): kind of trip, saved vehicle, package sizes.
+    tripKind, vehicleId, packageSizes,
   } = req.body;
 
   try {
@@ -84,16 +91,56 @@ export const AddAtrip = async (req, res, next) => {
 
     const isBusinessAccount = user.accountType === 'company';
 
+    // Bago 2.0 rules apply when the app says what kind of trip this is.
+    // Older apps don't send tripKind and keep the original behaviour.
+    let rules = null;
+    let vehicleRow = null;
+    if (tripKind) {
+      rules = checkTripRules({
+        tripKind, travelMeans, availableKg, isBusiness: isBusinessAccount,
+        fromLocation, fromCountry, toLocation, toCountry,
+      });
+      if (rules.error) return res.status(rules.error.status).json(rules.error.body);
+      if (rules.kind === 'local' && !(await isFeatureEnabled('local_trips', { country: user.country }))) {
+        return res.status(403).json({ message: 'Trips within a city are not available in your area yet.', errorType: 'LOCAL_TRIPS_DISABLED' });
+      }
+      if (vehicleId) {
+        vehicleRow = await getVehicle(userid, vehicleId);
+        if (!vehicleRow) return res.status(404).json({ message: 'Vehicle not found.', errorType: 'VEHICLE_NOT_FOUND' });
+        if (normalizeTransport(vehicleRow.vehicle_type) !== rules.transport) {
+          return res.status(400).json({ message: 'The chosen vehicle does not match the way you are travelling.', errorType: 'VEHICLE_MISMATCH' });
+        }
+      }
+      // A driving licence is needed only to drive yourself on a long trip,
+      // verified once per account and reused.
+      if (rules.rule.role === 'driver' && rules.kind !== 'local' && (await isFeatureEnabled('vehicles', { country: user.country }))) {
+        const licence = await licenceRequirement(userid, {
+          transportMethod: rules.transport, operatingRole: 'driver',
+          deliveryCategory: rules.kind, country: user.country,
+        });
+        if (licence.required && !licence.satisfied) {
+          return res.status(403).json({
+            message: 'Add your driving licence to drive on trips between cities or countries.',
+            errorType: 'LICENCE_REQUIRED', licenceStatus: licence.status,
+          });
+        }
+      }
+    }
+
     const validation = validateTripInput({
       fromLocation, fromCountry, toLocation, toCountry,
       departureDate, departureDates, arrivalDate,
       availableKg, travelMeans, pricePerKg, currency,
       allowMultipleDates: isBusinessAccount,
+      allowSameCity: rules?.kind === 'local',
     });
     if (validation.error) {
       return res.status(validation.error.status).json(validation.error.body);
     }
     const { parsedDates, price, weight } = validation;
+    const isLocalTrip = rules?.kind === 'local';
+    // Local trips by verified users can go live without manual review when the market allows it.
+    const autoApprove = isLocalTrip && (await isFeatureEnabled('local_trips_auto_approve', { country: user.country }));
 
     // Upload travel document to Cloudinary once — reused for every trip created below.
     const travelDocumentUrl = travelDocument
@@ -118,18 +165,38 @@ export const AddAtrip = async (req, res, next) => {
         departureDate: departureAt,
         arrivalDate: arrivalAt,
         availableKg: weight,
-        travelMeans: travelMeans.trim().toLowerCase(),
+        travelMeans: rules ? storedTransport(rules.transport) : travelMeans.trim().toLowerCase(),
         pricePerKg: price,
         currency,
         landmark: landmark || '',
         travelDocument: travelDocumentUrl,
-        proofExempt: isBusinessAccount,
+        // Trips inside one city don't need a travel document.
+        proofExempt: isBusinessAccount || isLocalTrip,
         batchId,
+        ...(autoApprove && { status: 'active' }),
       });
       // createTripRecord already returns the fully hydrated trip — re-fetching
       // it here was a redundant extra round trip per date, doubling the cost
       // of every bulk business post for no reason.
       createdTrips.push(trip);
+    }
+
+    if (rules) {
+      const sizes = Array.isArray(packageSizes)
+        ? packageSizes.filter((size) => ['small', 'medium', 'large', 'extra_large'].includes(size))
+        : null;
+      await query(
+        `UPDATE public.trips
+         SET delivery_category = $2, operating_role = $3, vehicle_id = $4, vehicle_snapshot = $5,
+             package_sizes = COALESCE($6, package_sizes), updated_at = now()
+         WHERE id = ANY($1::uuid[])`,
+        [createdTrips.map((t) => t.id), rules.kind, rules.rule.role, vehicleRow?.id || null,
+          vehicleRow ? vehicleSnapshot(vehicleRow) : null, sizes],
+      );
+      for (const t of createdTrips) {
+        t.deliveryCategory = rules.kind;
+        t.vehicleSnapshot = vehicleRow ? vehicleSnapshot(vehicleRow) : null;
+      }
     }
 
     // Notify admins — fire-and-forget so a slow/large admin list or a slow
@@ -152,7 +219,13 @@ export const AddAtrip = async (req, res, next) => {
       }
     })();
 
-    const reviewNote = isBusinessAccount
+    if (autoApprove) {
+      return res.status(201).json({
+        message: createdTrips.length > 1 ? `${createdTrips.length} trips are live.` : 'Your trip is live.',
+        trip: createdTrips[0], trips: createdTrips, count: createdTrips.length,
+      });
+    }
+    const reviewNote = isBusinessAccount || isLocalTrip
       ? "no travel document is required, but it still needs" : "it needs";
     res.status(201).json({
       message: createdTrips.length > 1
@@ -344,47 +417,10 @@ export const AddReviewToTrip = async (req, res, next) => {
 };
 
 export const AddReviewToRequest = async (req, res, next) => {
-  const userId = req.user.id || req.user._id;
-  const { requestId } = req.params;
-  const { rating, comment } = req.body;
-
   try {
-    if (rating == null || rating < 0 || rating > 5) {
-      return res.status(400).json({ message: 'Rating must be between 0 and 5' });
-    }
-
-    const shipmentRequest = await getShipmentRequestById(requestId);
-    if (!shipmentRequest) {
-      return res.status(404).json({ message: 'Request not found' });
-    }
-
-    const tripId = shipmentRequest.tripId;
-    if (!tripId) {
-      return res.status(404).json({ message: 'Trip not found for this request' });
-    }
-
-    const trip = await getTripById(tripId);
-    if (!trip) {
-      return res.status(404).json({ message: 'Trip not found' });
-    }
-
-    const hasCompleted = await userHasCompletedTripRequest(userId, tripId);
-    if (!hasCompleted) {
-      return res.status(403).json({
-        message: 'You can only rate travelers after a successful (completed) trip.',
-      });
-    }
-
-    await addTripReview({ tripId, userId, rating, comment });
-    const updatedTrip = await getTripById(tripId);
-
-    res.status(200).json({
-      message: 'Review added successfully',
-      reviews: updatedTrip.reviews,
-    });
-  } catch (error) {
-    next(error);
-  }
+    const review = await submitShipmentReview({requestId:req.params.requestId,userId:req.user.id || req.user._id,rating:req.body?.rating,comment:req.body?.comment});
+    res.status(200).json({success:true,message: review.alreadySubmitted ? 'Review already submitted.' : 'Review added successfully.',review});
+  } catch (error) { next(error); }
 };
 
 export const GetMyReviews = async (req, res, next) => {

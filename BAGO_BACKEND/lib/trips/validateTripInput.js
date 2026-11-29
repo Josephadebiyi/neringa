@@ -31,6 +31,8 @@ export function validateTripInput({
   departureDate, departureDates, arrivalDate,
   availableKg, travelMeans, pricePerKg, currency,
   allowMultipleDates = true,
+  // Bago 2.0 same-city trips (Lekki -> Ikeja is "Lagos -> Lagos").
+  allowSameCity = false,
 }) {
   const dates = Array.isArray(departureDates) && departureDates.length
     ? departureDates
@@ -58,7 +60,7 @@ export function validateTripInput({
     return { error: { status: 400, body: { message: 'All fields are required, including price and currency' } } };
   }
 
-  if (isSameRoute(fromLocation, fromCountry, toLocation, toCountry)) {
+  if (!allowSameCity && isSameRoute(fromLocation, fromCountry, toLocation, toCountry)) {
     return { error: { status: 400, body: { message: 'Departure and destination must be different cities.' } } };
   }
 

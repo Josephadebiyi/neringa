@@ -64,3 +64,23 @@ it('additional-weight webhook finalizes the existing shipment with the paid quan
   await completeStripeBooking(intent, book);
   expect(book).toHaveBeenCalledTimes(1);
 });
+
+describe('Stripe verification with credits / wallet applied', async () => {
+  const { verifyStripeBookingIntent, encodeStripeQuote } = await import('../services/stripeCheckoutRules.js');
+  const quote = { travelerCurrency: 'NGN', senderCurrency: 'NGN', travelerPayout: 3000, convertedTravelerPayout: 3000,
+    platformFee: 600, processingFee: 0, fxBuffer: 0, shippingAmount: 3600, insuranceAmount: 0, totalAmount: 3600,
+    bagoNetRevenue: 600, exchangeRate: 1 };
+  const intent = (amount, metadata = {}) => ({ status: 'succeeded', currency: 'ngn', amount, amount_received: amount,
+    metadata: { bago_quote: encodeStripeQuote(quote), ...metadata } });
+
+  it('accepts the reduced charge only when the server recorded it', () => {
+    expect(verifyStripeBookingIntent(intent(230000, { bago_funding: 'CHK-1', bago_charge: '2300' })))
+      .toMatchObject({ success: true, data: { amount: 2300, fundingRef: 'CHK-1' } });
+    expect(verifyStripeBookingIntent(intent(230000)).success).toBe(false);
+  });
+  it('rejects a charge that does not match, or is not below the total', () => {
+    expect(verifyStripeBookingIntent(intent(100000, { bago_funding: 'CHK-1', bago_charge: '2300' })).success).toBe(false);
+    expect(verifyStripeBookingIntent(intent(360000, { bago_funding: 'CHK-1', bago_charge: '3600' })).success).toBe(false);
+    expect(verifyStripeBookingIntent(intent(360000)).success).toBe(true);
+  });
+});

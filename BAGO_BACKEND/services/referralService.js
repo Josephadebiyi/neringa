@@ -3,21 +3,10 @@ import { convertCurrency } from './currencyConverter.js';
 import { getAppSettings } from '../controllers/AdminControllers/setting.js';
 import { sendPushNotification } from './pushNotificationService.js';
 import { abbreviateLastName } from '../lib/privacy/publicUser.js';
+import { getRewardsProgramFor } from './rewardsEngine.js';
 
 const WELCOME_TRIGGER = 'welcome';
 const SHIPMENT_TRIGGER = 'shipment_over_threshold';
-const REFERRAL_FALLBACK_RATES = {
-  USD: 1,
-  EUR: 0.92,
-  GBP: 0.78,
-  NGN: 1500,
-  GHS: 15,
-  KES: 130,
-  ZAR: 18.5,
-  CAD: 1.35,
-  AUD: 1.5,
-};
-
 async function ensureReferralInfrastructure(clientOrQuery = null) {
   const exec = clientOrQuery?.query ? (sql, params) => clientOrQuery.query(sql, params) : query;
   const statements = [
@@ -136,28 +125,16 @@ async function convertRewardAmount(amount, fromCurrency, toCurrency) {
   return convertCurrency(numeric, from, to);
 }
 
-function fallbackConvertRewardAmount(amount, fromCurrency, toCurrency) {
-  const numeric = Number(amount || 0);
-  const from = (fromCurrency || toCurrency || 'USD').toUpperCase();
-  const to = (toCurrency || from || 'USD').toUpperCase();
-  if (!numeric || numeric <= 0) return 0;
-  if (from === to) return numeric;
-  const fromRate = from === 'USD' ? 1 : REFERRAL_FALLBACK_RATES[from];
-  const toRate = to === 'USD' ? 1 : REFERRAL_FALLBACK_RATES[to];
-  if (!fromRate || !toRate) return 0;
-  return Number(((numeric * toRate) / fromRate).toFixed(4));
-}
-
 async function safeConvertRewardAmount(amount, fromCurrency, toCurrency) {
   try {
     const converted = await convertRewardAmount(amount, fromCurrency, toCurrency);
     if (Number(converted) > 0 || Number(amount || 0) <= 0) return converted;
-    return fallbackConvertRewardAmount(amount, fromCurrency, toCurrency);
+    return null;
   } catch (error) {
     console.warn(
       `Referral conversion failed ${fromCurrency || 'unknown'} -> ${toCurrency || 'unknown'}: ${error.message}`,
     );
-    return fallbackConvertRewardAmount(amount, fromCurrency, toCurrency);
+    return null;
   }
 }
 
@@ -173,11 +150,7 @@ function referralDisplayAmount(convertedAmount, walletCurrency, baseAmount, base
       currency,
     };
   }
-  const fallback = fallbackConvertRewardAmount(base, baseCurrency, currency);
-  return {
-    amount: Number((fallback || 0).toFixed(4)),
-    currency,
-  };
+  return { amount: Number(base.toFixed(4)), currency: String(baseCurrency).toUpperCase() };
 }
 
 function positiveSetting(value, fallback) {
@@ -243,8 +216,8 @@ async function rewardPair({ referrerId, referredId, trigger, requestId = null, a
 
     const referrerCurrency = (referrerWallet.currency || 'USD').toUpperCase();
     const referredCurrency = (referredWallet.currency || 'USD').toUpperCase();
-    const referrerAmount = await safeConvertRewardAmount(amountBase, baseCurrency, referrerCurrency);
-    const referredAmount = await safeConvertRewardAmount(amountBase, baseCurrency, referredCurrency);
+    const referrerAmount = await convertRewardAmount(amountBase, baseCurrency, referrerCurrency);
+    const referredAmount = await convertRewardAmount(amountBase, baseCurrency, referredCurrency);
 
     const reward = await client.query(
       `
@@ -392,10 +365,19 @@ export async function getReferralSummary(userId) {
     referrer_earned_currency: walletCurrency,
   }));
 
+  // Bago 2.0: the old sign-up/booking cash bonuses are no longer paid, so
+  // only advertise what is actually on offer in this user's market, in
+  // their own currency.
+  const program = await getRewardsProgramFor(userId).catch((error) => {
+    console.warn(`Rewards programme load failed for ${userId}: ${error.message}`);
+    return null;
+  });
+
   return {
     code,
+    program: program ? { type: 'v2', ...program } : { type: 'paused' },
     settings: {
-      referralEnabled: settings.referralEnabled !== false,
+      referralEnabled: Boolean(program),
       walletCurrency,
       referralTotalEarnedAmount: Number(totalEarnedAmount.toFixed(4)),
       referralTotalEarnedCurrency: walletCurrency,

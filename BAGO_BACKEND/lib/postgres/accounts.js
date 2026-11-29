@@ -1,4 +1,6 @@
+import { reportIncident } from '../../services/operationalIncidents.js';
 import { query, queryOne, withTransaction } from './db.js';
+import { onKycApproved } from '../../services/rewardsEngine.js';
 import { findProfileById, getWalletByUserId } from './profiles.js';
 import { convertCurrency } from '../../services/currencyConverter.js';
 import { feesFrom, getSurchargeMultiplier, netForTraveler, travelerEarningIn } from '../../services/travelerEarnings.js';
@@ -751,6 +753,16 @@ export async function getKycRecord(userId) {
 }
 
 export async function markKycApproved(userId, payload = {}) {
+  const result = await markKycApprovedInTransaction(userId, payload);
+  if (result?.approved) {
+    // Bago Rewards welcome credit. Runs after commit, never blocks approval,
+    // and is a no-op unless the rewards_v2 flag and a campaign are live.
+    await onKycApproved(userId).catch(() => reportIncident({source: 'rewards', code: 'welcome_credit_failed', entityId: userId, summary: 'A verified user’s welcome credit could not be granted.', action: 'Check campaign budget, exchange rates and reward/email-outbox tables. Reprocess the idempotent KYC reward hook after fixing the cause.'}));
+  }
+  return result;
+}
+
+async function markKycApprovedInTransaction(userId, payload = {}) {
   return withTransaction(async (client) => {
     const fullPayload = payload.kycVerifiedData || payload;
     const extracted = identityFromPayload(payload);

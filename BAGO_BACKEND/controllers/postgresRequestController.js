@@ -2,6 +2,7 @@ import { listActiveAdminEmails } from '../lib/postgres/trips.js';
 import { clientRequestStatus, forTravelerView, withClientStatus } from '../services/requestStatusCompat.js';
 import { travelerEarningIn } from '../services/travelerEarnings.js';
 import { getTravelerEarningForRequest } from '../lib/postgres/accounts.js';
+import { reportIncident } from '../services/operationalIncidents.js';
 import { getConversationById } from '../lib/postgres/messaging.js';
 import { notifyTripOwnerByEmail } from '../services/tripRequestEmail.js';
 import { sendReceiverShipmentAcceptedEmail, sendReceiverShippingStartedEmail, sendShippingStatusEmail, sendHandoverPINEmail, sendShipmentLabelEmail, sendNewPaidOrderAdminNotification, sendBookingConfirmedSenderEmail } from '../services/emailNotifications.js';
@@ -50,7 +51,8 @@ import { createAuditLog } from '../lib/postgres/audit.js';
 import { recordOperationalEvent } from '../lib/postgres/operationalRecords.js';
 import { purchaseMyCoverPolicy } from '../services/myCoverService.js';
 import { getRouteProtectionFee } from '../services/myCoverPricing.js';
-import { applyReferralShipmentReward } from '../services/referralService.js';
+import { onShipmentCompleted, onReferralActivity } from '../services/rewardsEngine.js';
+import { consumeCheckoutFunding, findFundingForBooking } from '../services/checkoutFunding.js';
 
 function buildTripRealtimePayload(trip) {
   if (!trip) return null;
@@ -441,7 +443,7 @@ function paidBookingLockKey(body = {}) {
 
 export async function RequestPackage(req, res) {
   const provider = String(req.body?.paymentProvider || 'flutterwave').toLowerCase();
-  if (req.body?.paymentReference && ['stripe', 'flutterwave'].includes(provider)) {
+  if (req.body?.paymentReference && ['stripe', 'flutterwave', 'bago_wallet'].includes(provider)) {
     return withTransaction(async client => {
       await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [paidBookingLockKey(req.body)]);
       return handlePackageRequest(req, res);
@@ -504,7 +506,7 @@ async function handlePackageRequest(req, res) {
       bagoNetRevenue,
     } = req.body;
 
-    if (paymentReference && !['stripe', 'flutterwave'].includes(String(paymentProvider || 'flutterwave').toLowerCase())) {
+    if (paymentReference && !['stripe', 'flutterwave', 'bago_wallet'].includes(String(paymentProvider || 'flutterwave').toLowerCase())) {
       return res.status(400).json({success: false, code: 'UNSUPPORTED_PAYMENT_PROVIDER', message: 'Unsupported payment provider.'});
     }
     const senderId = req.user.id || req.user._id;
@@ -667,11 +669,35 @@ async function handlePackageRequest(req, res) {
       return res.status(404).json({ message: 'Trip not found or not owned by traveler' });
     }
 
+    // Bago 2.0 checkout funding (credits / wallet). When present, its stored
+    // server quote is authoritative for the amounts on the booking.
+    let funding = null;
+    const fundingKeys = { senderId, tripId, packageId, travelerId };
+
     if (paymentReference) {
       // Verify payment server-side before holding escrow — never trust the
-      // client redirect alone. Flutterwave is the sole active provider.
+      // client redirect alone.
       const provider = (paymentProvider || 'flutterwave').toLowerCase();
-      if (provider === 'stripe') {
+      // SECURITY: any other provider name used to skip verification entirely
+      // and still reach the escrow hold below. Only verifiable providers pass.
+      if (!['stripe', 'flutterwave', 'bago_wallet'].includes(provider)) {
+        return res.status(400).json({ success: false, code: 'PAYMENT_PROVIDER_UNSUPPORTED', message: 'This payment method is not supported. Please restart checkout.' });
+      }
+      if (provider === 'bago_wallet') {
+        try {
+          funding = await findFundingForBooking({ provider: 'bago_wallet', providerReference: paymentReference, ...fundingKeys });
+        } catch (fundingError) {
+          return res.status(402).json({ success: false, message: fundingError.message });
+        }
+        if (!funding || !['held', 'consumed'].includes(funding.status) || Number(funding.charge_amount) !== 0) {
+          return res.status(402).json({ success: false, message: 'This checkout has expired or was not found. Please start checkout again.' });
+        }
+        if (requestId || Number(additionalKg || 0) > 0) {
+          return res.status(400).json({ success: false, message: 'Wallet and credits cannot be used for additional weight yet.' });
+        }
+        requestAmount = Number(funding.total_amount);
+        verifiedPaymentStatus = 'succeeded';
+      } else if (provider === 'stripe') {
         if (!isStripeCheckoutEnabled()) {
           return res.status(410).json({ message: 'This payment method is disabled. Please restart checkout.', success: false });
         }
@@ -679,7 +705,20 @@ async function handlePackageRequest(req, res) {
         if (!verification.success) {
           return res.status(402).json({ message: 'Payment could not be verified. Please complete payment first.', success: false });
         }
-        if (Math.abs(verification.data.amount - requestAmount) > 0.011) {
+        if (verification.data.fundingRef) {
+          try {
+            funding = await findFundingForBooking({ provider: 'stripe', providerReference: paymentReference, ...fundingKeys });
+          } catch (fundingError) {
+            return res.status(402).json({ success: false, message: fundingError.message });
+          }
+          if (!funding || funding.checkout_ref !== verification.data.fundingRef
+              || Math.abs(Number(funding.charge_amount) - verification.data.amount) > 0.011) {
+            return res.status(402).json({ success: false, message: 'Verified payment does not match this checkout.' });
+          }
+          // The card paid the remainder; the booking is for the full total.
+          requestAmount = Number(funding.total_amount);
+        }
+        if (!funding && Math.abs(verification.data.amount - requestAmount) > 0.011) {
           return res.status(402).json({ message: 'Verified payment amount does not match the agreed amount.', success: false });
         }
         if (verification.data.currency !== String(requestCurrency || '').toUpperCase()) {
@@ -703,8 +742,14 @@ async function handlePackageRequest(req, res) {
             return res.status(402).json({success: false, message: 'Payment does not match the additional weight request.'});
           }
         }
+        try {
+          funding = await findFundingForBooking({ provider: 'flutterwave', providerReference: verification.data.txRef, ...fundingKeys });
+        } catch (fundingError) {
+          return res.status(402).json({ success: false, message: fundingError.message });
+        }
         const verifiedAmount = Number(verification.data?.amount || 0);
-        const agreedAmount = requestAmount;
+        const agreedAmount = funding ? Number(funding.charge_amount) : requestAmount;
+        if (funding) requestAmount = Number(funding.total_amount);
         if (Math.abs(verifiedAmount - agreedAmount) > .011) {
           return res.status(402).json({ message: 'Verified payment amount does not match the agreed amount.', success: false });
         }
@@ -762,6 +807,8 @@ async function handlePackageRequest(req, res) {
       });
     }
 
+    const serverQuote = stripeQuote || funding?.quote || null;
+
     let newRequest = existingRequest
       ? await getShipmentRequestById(existingRequest.id)
       : await createShipmentRequestRecord({
@@ -772,8 +819,8 @@ async function handlePackageRequest(req, res) {
           amount: requestAmount,
           currency: requestCurrency,
           imageUrl: typeof image === 'string' ? image : null,
-          insurance: stripeQuote ? stripeQuote.insuranceAmount > 0 : insurance === 'yes' || insurance === true,
-          insuranceCost: stripeQuote ? stripeQuote.insuranceAmount : (insurance === 'yes' || insurance === true)
+          insurance: serverQuote ? serverQuote.insuranceAmount > 0 : insurance === 'yes' || insurance === true,
+          insuranceCost: serverQuote ? serverQuote.insuranceAmount : (insurance === 'yes' || insurance === true)
             ? (await getRouteProtectionFee({
                 fromCountry: tripDoc.fromCountry,
                 toCountry: tripDoc.toCountry,
@@ -785,18 +832,18 @@ async function handlePackageRequest(req, res) {
           termsAccepted: true,
           paymentInfo: paymentReference
             ? {
-                method: paymentProvider || 'flutterwave',
-                gateway: paymentProvider || 'flutterwave',
+                method: (paymentProvider || 'flutterwave').toLowerCase(),
+                gateway: (paymentProvider || 'flutterwave').toLowerCase(),
                 status: paymentStatus || 'paid_escrow',
                 requestId: paymentReference,
               }
             : {},
-          travelerPayout: stripeQuote?.travelerPayout ?? (Number(travelerPayout) || null),
-          platformCommission: stripeQuote?.platformFee ?? (Number(platformCommission) || null),
-          processingFee: stripeQuote?.processingFee ?? (Number(processingFee) || null),
-          fxBuffer: stripeQuote?.fxBuffer ?? (Number(fxBuffer) || null),
-          senderShippingFee: stripeQuote?.shippingAmount ?? (Number(senderShippingFee) || requestAmount),
-          bagoNetRevenue: stripeQuote?.bagoNetRevenue ?? (Number(bagoNetRevenue) || null),
+          travelerPayout: serverQuote?.travelerPayout ?? (Number(travelerPayout) || null),
+          platformCommission: serverQuote?.platformFee ?? (Number(platformCommission) || null),
+          processingFee: serverQuote?.processingFee ?? (Number(processingFee) || null),
+          fxBuffer: serverQuote?.fxBuffer ?? (Number(fxBuffer) || null),
+          senderShippingFee: serverQuote?.shippingAmount ?? (Number(senderShippingFee) || requestAmount),
+          bagoNetRevenue: serverQuote?.bagoNetRevenue ?? (Number(bagoNetRevenue) || null),
         });
 
     if (paymentReference) {
@@ -870,6 +917,11 @@ async function handlePackageRequest(req, res) {
           console.warn('Flutterwave payment linked to shipment request but payments row update failed:', linkError.message);
         });
         newRequest = await getShipmentRequestById(newRequest.id);
+      } else if ((paymentProvider || '').toLowerCase() === 'bago_wallet') {
+        await query(
+          `update public.shipment_requests set payment_status = 'paid_escrow', updated_at = now() where id = $1`,
+          [newRequest.id],
+        );
       }
 
       try {
@@ -905,12 +957,23 @@ async function handlePackageRequest(req, res) {
           message: 'Your payment is secured. Shipment finalization is awaiting confirmation.'});
       }
 
-      await applyReferralShipmentReward({
-        senderId,
-        requestId: newRequest.id,
-        amount: requestAmount,
-        currency: requestCurrency,
-      }).catch((error) => console.warn('Referral shipment bonus failed:', error.message));
+      // Credits / wallet used at checkout now belong to this booking. Runs
+      // after the escrow hold, which rewrites payment_info.
+      if (funding) {
+        try {
+          await consumeCheckoutFunding({ fundingId: funding.id, requestId: newRequest.id });
+          newRequest = await getShipmentRequestById(newRequest.id);
+        } catch (fundingError) {
+          // Booking and escrow exist; the app retries with the same reference
+          // and this step is idempotent, so report it as still finishing.
+          console.error('Checkout funding not yet linked to booking:', { requestId: newRequest.id, error: fundingError.message });
+          return res.status(202).json({ success: true, paymentPending: true,
+            message: 'Your payment is secured. Shipment finalization is awaiting confirmation.' });
+        }
+      }
+
+      // Referral rewards are no longer paid when a booking is paid for; they
+      // are earned when the delivery completes (see confirmReceivedBySender).
     }
 
     try {
@@ -971,6 +1034,7 @@ async function handlePackageRequest(req, res) {
       }).catch((error) => console.error('Admin new-order email failed:', error.message));
     }
 
+    void onReferralActivity(req.user.id || req.user._id).catch(() => reportIncident({source:'rewards',code:'referral_activity_failed',entityId:newRequest.id,summary:'Referral activity could not be processed after a booking.',action:'Check the campaign and reward ledger, then reprocess the idempotent activity hook.'}));
     return res.status(existingRequest ? 200 : 201).json({
       success: true,
       merged: false,
@@ -1435,6 +1499,11 @@ export async function confirmReceivedBySender(req, res) {
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Request not found' });
     }
+
+    // Bago Rewards: first-shipment credit, cashback and referral milestones.
+    // No-op unless rewards_v2 is on; never blocks the confirmation.
+    await onShipmentCompleted(requestId).catch((error) =>
+      console.warn(`Rewards on completion failed for ${requestId}: ${error.message}`));
 
     try {
       await createNotification({
@@ -1980,6 +2049,11 @@ export async function redeemHandoverQR(req, res) {
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Shipment not found' });
     }
+
+    // Bago Rewards: first-shipment credit, cashback and referral milestones.
+    // No-op unless rewards_v2 is on; never blocks the confirmation.
+    await onShipmentCompleted(requestId).catch((error) =>
+      console.warn(`Rewards on completion failed for ${requestId}: ${error.message}`));
 
     try {
       await createNotification({

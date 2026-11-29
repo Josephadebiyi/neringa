@@ -342,7 +342,7 @@ export class CurrencyService {
     }
 
     const rate = await CurrencyService.getExchangeRate(from, to, options);
-    const converted = multiplyRatioRound(Number(amountMinor), decimalToRatio(rate.rate));
+    const converted = multiplyRatioRound(Number(amountMinor), decimalToRatio(rate.rate * CurrencyService.getMinorUnitMultiplier(to) / CurrencyService.getMinorUnitMultiplier(from)));
     const money = {
       amount_minor: converted,
       currency: to,
@@ -409,7 +409,7 @@ export function convertCurrencyWithRate(amount, fromCurrency, toCurrency, rate) 
   const to = CurrencyService.normalizeCurrency(toCurrency);
   if (from === to) return Number(amount);
   const amountMinor = CurrencyService.majorToMinor(amount, from);
-  const convertedMinor = multiplyRatioRound(Number(amountMinor), decimalToRatio(rate));
+  const convertedMinor = multiplyRatioRound(Number(amountMinor), decimalToRatio(rate * CurrencyService.getMinorUnitMultiplier(to) / CurrencyService.getMinorUnitMultiplier(from)));
   return CurrencyService.minorToMajor(convertedMinor, to);
 }
 
