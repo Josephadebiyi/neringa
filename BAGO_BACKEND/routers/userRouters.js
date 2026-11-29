@@ -14,7 +14,7 @@ import { getCurrentSetting } from '../controllers/AdminControllers/setting.js';
 import { AddAtrip, MyTrips, GetTripById, UpdateTrip, AddReviewToTrip, AddReviewToRequest, DeleteTrip, GetMyReviews } from '../controllers/AddaTripController.js';
 import { createBusinessService, listMyBusinessServices, updateBusinessService, deleteBusinessService } from '../controllers/BusinessServiceController.js';
 import { isAuthenticated } from '../Auth/UserAuthentication.js';
-import { requireKycVerification } from '../middleware/kycMiddleware.js';
+import { requireKycVerification, requireBookingKyc } from '../middleware/kycMiddleware.js';
 import { requireInternalWalletMutation, requireVerifiedContact } from '../middleware/securityGuards.js';
 import { requestWithdrawalOtp, requireWithdrawalOtp } from '../controllers/WithdrawalOtpController.js';
 import { getTravelers } from '../controllers/getTravelers.js';
@@ -229,7 +229,7 @@ userRouter.put("/request/:requestId/payment", isAuthenticated, requireKycVerific
 userRouter.post("/createPackage", isAuthenticated, requireKycVerification, createPackage)
 userRouter.put("/updatePackage/:id", isAuthenticated, requireKycVerification, updatePackage)
 userRouter.delete("/package/:id", isAuthenticated, requireKycVerification, deletePackage)
-userRouter.post("/RequestPackage", isAuthenticated, requireKycVerification, RequestPackage)
+userRouter.post("/RequestPackage", isAuthenticated, requireBookingKyc, RequestPackage)
 userRouter.get("/recentOrder", isAuthenticated, recentOrder)
 userRouter.get("/getRequests", isAuthenticated, getRequests)
 userRouter.get("/getRequests/:tripId", isAuthenticated, getRequests)

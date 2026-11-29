@@ -1040,7 +1040,7 @@ import { startCurrencyRateSync } from './cron/currencyCron.js';
 
 import { isAuthenticated } from './Auth/UserAuthentication.js';
 import { adminAuthenticated } from './Auth/AdminAuthentication.js';
-import { requireKycVerification } from './middleware/kycMiddleware.js';
+import { requireKycVerification, requireBookingKyc } from './middleware/kycMiddleware.js';
 import { requireVerifiedContact } from './middleware/securityGuards.js';
 import { requireWithdrawalOtp } from './controllers/WithdrawalOtpController.js';
 import { requireBusinessPermission } from './middleware/businessAuthorization.js';
@@ -1095,7 +1095,7 @@ app.post('/api/checkout/additional-weight-preview', isAuthenticated, previewAddi
 // ✅ Flutterwave — sole active payment/payout provider. Endpoint paths match
 // what the mobile (api_constants.dart) and web (PaymentCheckout.jsx/Earnings.jsx/
 // Settings.jsx) clients already call.
-app.post('/api/payments/flutterwave/initialize', isAuthenticated, requireKycVerification, initializeFlutterwavePayment);
+app.post('/api/payments/flutterwave/initialize', isAuthenticated, requireBookingKyc, initializeFlutterwavePayment);
 app.get('/api/payments/flutterwave/verify/:txId', isAuthenticated, verifyFlutterwavePayment);
 app.post('/api/webhooks/flutterwave', flutterwaveWebhook); // No auth - verified by verif-hash header
 app.get('/api/payouts/flutterwave/banks', isAuthenticated, getFlutterwaveBanks);
@@ -1124,19 +1124,19 @@ app.get('/api/payments/cards', isAuthenticated, (_req, res) => res.json({
 app.post('/api/payments/cards/set-default', isAuthenticated, disabledPaymentProvider('Stripe'));
 app.delete('/api/payments/cards/:paymentMethodId', isAuthenticated, disabledPaymentProvider('Stripe'));
 app.get('/api/payments/methods', disabledPaymentProvider('Stripe'));
-app.post('/api/payments/create-intent', isAuthenticated, requireKycVerification, (req, res) => (
+app.post('/api/payments/create-intent', isAuthenticated, requireBookingKyc, (req, res) => (
   isStripeCheckoutEnabled() ? createStripePaymentIntent(req, res) : disabledPaymentProvider('Stripe')(req, res)
 ));
 // Bizum (Stripe Checkout) for Spanish residents paying in EUR.
 app.get('/api/payments/bizum-eligibility', isAuthenticated, getBizumEligibility);
-app.post('/api/payments/bizum-checkout', isAuthenticated, requireKycVerification, (req, res) => (
+app.post('/api/payments/bizum-checkout', isAuthenticated, requireBookingKyc, (req, res) => (
   isBizumCheckoutEnabled() ? createBizumCheckoutSession(req, res) : disabledPaymentProvider('Stripe')(req, res)
 ));
 app.get('/api/payments/bizum-checkout/:sessionId', isAuthenticated, (req, res) => (
   isStripeCheckoutEnabled() ? getBizumCheckoutSession(req, res) : disabledPaymentProvider('Stripe')(req, res)
 ));
 // Web checkout for non-African currencies: Stripe-hosted page (cards, wallets, Bizum).
-app.post('/api/payments/stripe-checkout', isAuthenticated, requireKycVerification, (req, res) => (
+app.post('/api/payments/stripe-checkout', isAuthenticated, requireBookingKyc, (req, res) => (
   isStripeCheckoutEnabled() ? createStripeWebCheckoutSession(req, res) : disabledPaymentProvider('Stripe')(req, res)
 ));
 app.get('/api/payments/stripe-checkout/:sessionId', isAuthenticated, (req, res) => (

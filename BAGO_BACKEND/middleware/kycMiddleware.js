@@ -56,3 +56,15 @@ export const requireKycVerification = (req, res, next) => {
     });
   }
 };
+
+/** Booking and payment never inherit the business onboarding grace period. */
+export const requireBookingKyc = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ success: false, code: 'NOT_AUTHENTICATED', message: 'User not authenticated' });
+  }
+  const status = String(req.user.kycStatus || req.user.kyc_status || '').trim().toLowerCase();
+  if (!['approved', 'verified', 'completed'].includes(status)) {
+    return res.status(403).json({ success: false, code: 'VERIFICATION_REQUIRED', kycStatus: status || 'not_started', message: 'Complete approved identity verification before booking or paying for a shipment.' });
+  }
+  return next();
+};

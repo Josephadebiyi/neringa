@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { requireKycVerification } from '../middleware/kycMiddleware.js';
+import { requireKycVerification, requireBookingKyc } from '../middleware/kycMiddleware.js';
 
 function mockRes() {
   const res = { _code: null, _body: null };
@@ -160,5 +160,26 @@ describe('requireKycVerification — business grace period', () => {
     const next = vi.fn();
     requireKycVerification(req, res, next);
     expect(next).toHaveBeenCalledOnce();
+  });
+});
+
+describe('strict booking KYC', () => {
+  it.each([null, 'pending', 'manual_review', 'rejected'])('blocks unapproved status %s even during business grace', (status) => {
+    const res = mockRes();
+    const next = vi.fn();
+    requireBookingKyc({ user: { kycStatus: status, accountType: 'business', created_at: new Date().toISOString() } }, res, next);
+    expect(res._code).toBe(403);
+    expect(res._body.code).toBe('VERIFICATION_REQUIRED');
+    expect(next).not.toHaveBeenCalled();
+  });
+  it.each(['approved', ' VERIFIED ', 'completed'])('allows approved status %s', (status) => {
+    const next = vi.fn();
+    requireBookingKyc({ user: { kyc_status: status } }, mockRes(), next);
+    expect(next).toHaveBeenCalledOnce();
+  });
+  it('rejects unauthenticated bookings', () => {
+    const res = mockRes();
+    requireBookingKyc({}, res, vi.fn());
+    expect(res._code).toBe(401);
   });
 });
