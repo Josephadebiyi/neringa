@@ -30,11 +30,20 @@ export function verifyStripeBookingIntent(intent, expected = {}) {
     }
   }
   const quote = decodeStripeQuote(intent.metadata?.bago_quote);
+  // With Bago credits / wallet applied, the card pays only the remainder that
+  // this server wrote to metadata.bago_charge; the booking then checks the
+  // matching checkout funding row for the rest.
+  const fundingRef = intent.metadata?.bago_funding || null;
+  const charge = fundingRef ? Number(intent.metadata?.bago_charge) : null;
+  if (fundingRef && quote && !(Number.isFinite(charge) && charge > 0 && charge < quote.totalAmount)) {
+    return {success: false, message: 'Payment amount or currency could not be verified.'};
+  }
+  const expectedMinor = Math.round((fundingRef ? charge : quote?.totalAmount) * 100);
   if (!quote || String(intent.currency).toUpperCase() !== quote.senderCurrency ||
-      intent.amount !== Math.round(quote.totalAmount * 100) ||
+      intent.amount !== expectedMinor ||
       intent.amount_received !== intent.amount) {
     return {success: false, message: 'Payment amount or currency could not be verified.'};
   }
   return {success: true, data: {amount: intent.amount_received / 100,
-    currency: quote.senderCurrency, status: intent.status, quote, additionalRequestId: intent.metadata?.additionalRequestId || null, additionalKg: Number(intent.metadata?.additionalKg || 0)}};
+    currency: quote.senderCurrency, status: intent.status, quote, fundingRef, additionalRequestId: intent.metadata?.additionalRequestId || null, additionalKg: Number(intent.metadata?.additionalKg || 0)}};
 }

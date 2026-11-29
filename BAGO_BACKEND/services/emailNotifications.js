@@ -56,6 +56,7 @@ export async function sendWelcomeEmail(userEmail, userName, signupMethod = 'emai
       <p style="margin:0 0 18px; font-family:Arial, sans-serif; font-size:14px; color:#374151; line-height:1.6;">
         Welcome to <strong>Bago</strong>! 🎉 We're thrilled to have you join our community-powered shipping platform.
       </p>
+      <p style="font-size:14px;line-height:1.6;">Bago signup rewards are promotional shipping credits, not withdrawable cash. Complete identity verification to unlock an eligible welcome bonus. Once awarded, a separate email confirms the exact amount, currency and expiry. At checkout, credits can cover only the eligible share of Bago's service fee; the remaining delivery charge needs another payment method. Campaign eligibility, limits and fraud checks apply. See Profile → Bago Rewards for your current offer and terms.</p>
       <div style="background:#f0f9ff; padding:20px; border-radius:8px; margin:24px 0; border-left:4px solid #5240E8;">
         <p style="margin:0 0 12px; font-size:14px; color:#111827; font-weight:600;">What's Next?</p>
         <ul style="margin:0; padding-left:20px; font-size:14px; color:#374151; line-height:1.8;">

@@ -18,7 +18,7 @@ const fetchMock = vi.fn(async () => {
 
 vi.mock('node-fetch', () => ({ default: fetchMock }));
 
-const { CurrencyService, getFlutterwavePaymentCurrencyForCountry } =
+const { CurrencyService, convertCurrency, convertCurrencyWithRate, getFlutterwavePaymentCurrencyForCountry } =
   await import('../services/currencyConverter.js');
 
 describe('Flutterwave residence currency mapping', () => {
@@ -120,5 +120,18 @@ describe('CurrencyService cached conversion', () => {
       source: 'open.er-api.com',
       rates: { NGN: 1530 },
     });
+  });
+});
+
+
+describe('NGN rewards preserve economic value in other currencies', () => {
+  it.each([['USD', 1.33], ['EUR', 1.2], ['GHS', 20], ['JPY', 200], ['KWD', 0.4]])('converts a NGN 2000 reward to %s', async (currency, expected) => {
+    exchangeRateRow = {
+      base_currency: 'USD', rates: { USD: 1, EUR: 0.9, GHS: 15, NGN: 1500, JPY: 150, KWD: 0.3 },
+      source: 'test-provider', last_updated: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    expect(await convertCurrency(2000, 'NGN', currency)).toBeCloseTo(expected, 2);
+    expect(convertCurrencyWithRate(2000, 'NGN', currency, exchangeRateRow.rates[currency] / 1500)).toBeCloseTo(expected, 2);
   });
 });

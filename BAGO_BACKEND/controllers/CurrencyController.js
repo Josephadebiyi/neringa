@@ -287,7 +287,15 @@ export const buildShipmentCheckoutPreview = async ({
       throw error;
     }
 
-    const config = await getFullPricingConfig();
+    const config = await getFullPricingConfig({
+      partnerId: trip.userId,
+      country: trip.fromCountry,
+      currency: travelerCurrency,
+      city: trip.fromLocation,
+      fromCountry: trip.fromCountry,
+      toCountry: trip.toCountry,
+      deliveryCategory: trip.deliveryCategory || null,
+    });
     const travelerPayout = Number((numericWeight * pricePerKg).toFixed(2));
     const pricing = calculateAllInclusivePrice(travelerPayout, config);
     // Fetch the traveler->sender exchange rate once and reuse it for every
@@ -335,6 +343,8 @@ export const buildShipmentCheckoutPreview = async ({
         insuranceAmount,
         totalAmount,
         platformFee,
+        serviceFeePercent: Number(config.platformCommissionPercent),
+        serviceFeeRuleId: config.serviceFeeRuleId || null,
         processingFee,
         fxBuffer,
         bagoNetRevenue,

@@ -1,3 +1,5 @@
+import { BENCHMARKS_CHECKED_AT, buildSuggestion, convertBenchmark, findBenchmark, friendlyRound } from '../services/priceBenchmarks.js';
+import { convertCurrency } from '../services/currencyConverter.js';
 import { query, queryOne } from '../lib/postgres/db.js';
 import { askClaude, isAiEnabled } from '../services/aiService.js';
 
@@ -67,79 +69,65 @@ Keep notes concise and actionable.`;
 // ── Feature 3: Traveler Price Recommendation ──────────────────────────────────
 // GET /api/bago/ai/price-recommendation?from=&to=&currency=&rating=
 export async function priceRecommendation(req, res) {
-  if (!isAiEnabled()) {
-    return res.json({ success: true, suggestedMin: null, suggestedMax: null, reasoning: '' });
-  }
+  // Suggestions come from researched market rates (services/priceBenchmarks.js)
+  // and Bago's own live prices on the route, never from a model's guess.
+  const empty = { success: true, suggestedMin: null, suggestedMax: null, reasoning: '' };
   try {
-    const { from = '', to = '', currency = 'USD', rating = '0' } = req.query;
+    const { from = '', to = '', currency: rawCurrency = 'USD', kind = '' } = req.query;
+    const currency = String(rawCurrency).toUpperCase();
+    const fromCity = String(from).split(',')[0].trim();
+    const toCity = String(to).split(',')[0].trim();
 
-    // Fetch similar trips on this route for market context
-    let marketContext = '';
+    let livePrices = [];
     try {
       const similar = await query(
-        `SELECT price_per_kg, available_kg, status
-         FROM public.trips
-         WHERE (from_location ILIKE $1 OR from_location ILIKE $2)
-           AND (to_location ILIKE $3 OR to_location ILIKE $4)
-           AND currency = $5
-           AND status IN ('active', 'verified', 'pending')
+        `SELECT price_per_kg FROM public.trips
+         WHERE from_location ILIKE $1 AND to_location ILIKE $2 AND currency = $3
+           AND status::text IN ('active', 'verified', 'approved', 'live')
            AND departure_date >= NOW() - INTERVAL '30 days'
-         ORDER BY created_at DESC
-         LIMIT 10`,
-        [`%${from.split(',')[0]}%`, `%${from}%`, `%${to.split(',')[0]}%`, `%${to}%`, currency],
+         ORDER BY created_at DESC LIMIT 50`,
+        [`%${fromCity}%`, `%${toCity}%`, currency],
       );
-      if (similar.rows.length > 0) {
-        const prices = similar.rows.map((r) => parseFloat(r.price_per_kg)).filter(Boolean);
-        const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
-        const min = Math.min(...prices);
-        const max = Math.max(...prices);
-        marketContext = `Market data for this route (${prices.length} active trips): min ${currency} ${min.toFixed(2)}/kg, max ${currency} ${max.toFixed(2)}/kg, avg ${currency} ${avg.toFixed(2)}/kg.`;
-      }
+      livePrices = similar.rows.map((r) => parseFloat(r.price_per_kg)).filter((n) => Number.isFinite(n) && n > 0);
     } catch (_) {
-      // market context is optional
+      // live prices are optional
     }
 
-    const prompt = `You are a pricing advisor for a peer-to-peer package delivery marketplace.
+    const sameCity = fromCity && fromCity.toLowerCase() === toCity.toLowerCase();
+    const raw = findBenchmark({ from, to, kind: kind || (sameCity ? 'local' : undefined) });
+    const benchmark = await convertBenchmark(raw, currency, convertCurrency).catch(() => null);
+    const suggestion = buildSuggestion({ benchmark, livePrices, currency });
+    if (!suggestion) return res.json({ ...empty, basis: 'none', currency });
 
-A traveler wants to set a price per kg for carrying packages on their trip:
-- Route: ${from} → ${to}
-- Currency: ${currency}
-- Traveler rating: ${parseFloat(rating).toFixed(1)}/5.0
-${marketContext ? `- ${marketContext}` : '- No comparable trips on this route yet.'}
-
-Suggest a competitive price range per kg that will attract senders while fairly compensating the traveler.
-
-Respond ONLY with valid JSON — no markdown:
-{
-  "suggestedMin": <number>,
-  "suggestedMax": <number>,
-  "reasoning": "one sentence explaining the suggestion"
-}`;
-
-    const raw = await askClaude({
-      system: 'You are a delivery pricing advisor. Always respond with valid JSON only.',
-      messages: [{ role: 'user', content: prompt }],
-      maxTokens: 200,
-    });
-
-    let parsed;
-    try {
-      const clean = raw.replace(/```json|```/g, '').trim();
-      parsed = JSON.parse(clean);
-    } catch {
-      parsed = { suggestedMin: null, suggestedMax: null, reasoning: '' };
+    const fmt = (v) => `${currency} ${friendlyRound(v, currency).toLocaleString('en-US')}`;
+    const parts = [];
+    if (benchmark) {
+      parts.push(`Published cargo references are about ${fmt(benchmark.cargo.min)}–${fmt(benchmark.cargo.max)} per kg (${benchmark.cargo.note}).`);
+      if (benchmark.excessBaggagePerKg) parts.push(`Airline extra baggage costs about ${fmt(benchmark.excessBaggagePerKg)} per kg.`);
     }
+    if (suggestion.live) parts.push(`${suggestion.live.trips} Bago travellers on this route charge ${fmt(suggestion.live.low)}–${fmt(suggestion.live.high)}.`);
 
     return res.json({
       success: true,
-      suggestedMin: typeof parsed.suggestedMin === 'number' ? parsed.suggestedMin : null,
-      suggestedMax: typeof parsed.suggestedMax === 'number' ? parsed.suggestedMax : null,
-      reasoning: parsed.reasoning ?? '',
+      suggestedMin: suggestion.suggestedMin,
+      suggestedMax: suggestion.suggestedMax,
+      reasoning: parts.join(' '),
       currency,
+      basis: suggestion.basis,
+      advisory: 'Indicative traveller suggestion, not a carrier quote. Handling, minimum weight, volumetric weight and customs may differ. Set your own price.',
+      market: benchmark ? {
+        cargoMin: friendlyRound(benchmark.cargo.min, currency),
+        cargoMax: friendlyRound(benchmark.cargo.max, currency),
+        excessBaggagePerKg: benchmark.excessBaggagePerKg ? friendlyRound(benchmark.excessBaggagePerKg, currency) : null,
+        perDeliveryNote: raw?.perDeliveryNote || null,
+        checkedAt: BENCHMARKS_CHECKED_AT,
+        sources: raw?.sources || [],
+      } : null,
+      live: suggestion.live,
     });
   } catch (err) {
     console.error('priceRecommendation error:', err.message);
-    return res.json({ success: true, suggestedMin: null, suggestedMax: null, reasoning: '' });
+    return res.json(empty);
   }
 }
 

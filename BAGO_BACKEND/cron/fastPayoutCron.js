@@ -1,3 +1,4 @@
+import { reportIncident } from '../services/operationalIncidents.js';
 import cron from "node-cron";
 import { query as pgQuery, withTransaction } from "../lib/postgres/db.js";
 import { getAppSettings } from "../controllers/AdminControllers/setting.js";
@@ -114,6 +115,7 @@ export const startFastPayoutRelease = () => {
       console.log("✅ Fast Payout release cron finished successfully.");
     } catch (error) {
       console.error("❌ Fast Payout release cron failed:", error);
+      await reportIncident({source: 'background_job', code: 'fast-payout-release', severity: 'critical', summary: 'The fast payout release job failed.', action: 'Check the payout ledger and worker logs. Confirm existing releases before retrying.'});
     }
   });
 };

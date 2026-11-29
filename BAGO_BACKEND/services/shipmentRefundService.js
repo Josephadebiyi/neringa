@@ -1,6 +1,8 @@
+import { reportIncident } from './operationalIncidents.js';
 import Stripe from 'stripe';
 import { withTransaction } from '../lib/postgres/db.js';
 import { refundTransaction } from './flutterwaveService.js';
+import { returnFundingForRefund } from './checkoutFunding.js';
 
 function normalizePaymentProvider(paymentInfo = {}) {
   return String(paymentInfo.gateway || paymentInfo.method || paymentInfo.provider || '').toLowerCase();
@@ -148,7 +150,7 @@ export async function refundPaidShipmentRequest(request, {
     const reference = provider === 'stripe'
       ? row.stripe_payment_intent_id || getPaymentReference(info) : getPaymentReference(info);
     if (!reference && !provider && !['paid', 'paid_escrow', 'captured', 'released', 'processing_escrow'].includes(row.payment_status || info.status)) return { unpaid: true };
-    if (!['stripe', 'flutterwave'].includes(provider) || !reference) {
+    if (!['stripe', 'flutterwave', 'bago_wallet'].includes(provider) || !reference) {
       throw refundError('The original payment could not be identified. Contact support to reconcile the refund.');
     }
     if (provider === 'flutterwave' && !/^\d+$/.test(String(reference))) {
@@ -182,7 +184,12 @@ export async function refundPaidShipmentRequest(request, {
   const { row, refund } = reservation;
   let result;
   try {
-    if (refund.provider === 'stripe') {
+    if (refund.provider === 'bago_wallet') {
+      // Paid entirely with credits and wallet: nothing to send back through a
+      // processor. The wallet and credit parts are returned below.
+      if (partialAmount !== null) throw refundError('Partial refunds require support review.', 400);
+      result = { status: 'succeeded', reference: refund.paymentReference, toWallet: true };
+    } else if (refund.provider === 'stripe') {
       if (!process.env.STRIPE_SECRET_KEY) throw refundError('Stripe refunds are not configured.');
       const stripe = new Stripe(process.env.STRIPE_SECRET_KEY.trim());
       const intent = await stripe.paymentIntents.retrieve(refund.paymentReference, { expand: ['latest_charge'] });
@@ -225,6 +232,12 @@ export async function refundPaidShipmentRequest(request, {
       const ratio = partialAmount === null ? 1 : partialAmount / Math.round(Number(row.amount) * 100);
       await reverseTravelerEscrowForRefund(client, row.id,
         `Gateway refund (${reason}) for Request ${row.tracking_number || row.id}`, ratio);
+      // Give back the parts paid with wallet balance and shipping credit
+      // (full refunds only; partial refunds are reviewed by support).
+      if (partialAmount === null) {
+        const returned = await returnFundingForRefund(client, row.id);
+        if (returned) final.returnedToSender = returned;
+      }
       await saveRefund(client, row.id, final, { status: final.status === 'succeeded' ? 'refunded' : 'refund_pending' });
       await client.query(`update public.shipment_requests set payment_status = $2,
         stripe_refund_id = coalesce($3, stripe_refund_id), refund_reason = $4,
@@ -240,6 +253,7 @@ export async function refundPaidShipmentRequest(request, {
       await client.query('select id from public.shipment_requests where id = $1 for update', [row.id]);
       await saveRefund(client, row.id, { ...refund, ...(result || {}), status: 'reconciliation_required' });
     }).catch(() => {});
+    await reportIncident({source: 'refund', code: 'reconciliation_required', entityId: row.id, severity: 'critical', summary: 'A refund has an uncertain processor outcome.', action: 'Reconcile the processor reference and shipment ledger before retrying. Do not initiate a duplicate refund.'});
     throw refundError('The refund needs reconciliation. Contact support before retrying; no duplicate refund will be initiated.');
   }
 }

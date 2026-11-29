@@ -6,12 +6,14 @@ services:
     rootDir: BAGO_BACKEND
     buildCommand: npm install
     startCommand: node server.js
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
         value: 10000
+      - key: ADDRESS_SEARCH_PROVIDER
+        value: photon
   - type: web
     name: neringa-admin
     runtime: static

@@ -210,6 +210,9 @@ export const messageController = (io) => {
         };
 
         io.to(conversationId.toString()).emit('new_message', messageData);
+        if (result.policyNotice) {
+          io.to(conversationId.toString()).emit('new_message', result.policyNotice);
+        }
         io.to(conversation.sender?._id?.toString()).emit('update_conversation', conversation);
         io.to(conversation.traveler?._id?.toString()).emit('update_conversation', conversation);
 
@@ -503,6 +506,9 @@ export const sendMessage = async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.to(conversationId.toString()).emit('new_message', messageData);
+        if (result.policyNotice) {
+          io.to(conversationId.toString()).emit('new_message', result.policyNotice);
+        }
       if (conversation.sender?._id) io.to(conversation.sender._id.toString()).emit('update_conversation', conversation);
       if (conversation.traveler?._id) io.to(conversation.traveler._id.toString()).emit('update_conversation', conversation);
     }

@@ -580,7 +580,7 @@ export async function createConversationMessage({
       ...(mimeType ? { mimeType } : {}),
     };
 
-    if (policy.flagged) {
+    if (policy.flagged && !policy.warningOnly) {
       const priorResult = await client.query(
         `select count(*)::int as count from public.chat_policy_flags
          where conversation_id = $1 and sender_id = $2
@@ -659,6 +659,20 @@ export async function createConversationMessage({
       [conversationId, senderId, messageContent, metadata],
     );
 
+    let policyNotice = null;
+    if (policy.flagged && policy.warningOnly) {
+      const notice = 'Safety warning: Only share your phone number or contact details with people you trust. Keep payments and bookings inside Bago to stay protected.';
+      const noticeResult = await client.query(
+        `insert into public.messages (conversation_id, sender_id, content, metadata)
+         values ($1, $2, $3, $4)
+         returning id, conversation_id, sender_id, content, metadata, created_at`,
+        [conversationId, senderId, notice, {
+          type: 'system', system: true, policyNotice: true, enforcementAction: 'warning',
+        }],
+      );
+      policyNotice = normalizeMessage(noticeResult.rows[0]);
+    }
+
     const senderIsSender = conversation.sender_id === senderId;
 
     await client.query(
@@ -695,6 +709,7 @@ export async function createConversationMessage({
 
     return {
       conversation: await getConversationById(conversationId, senderId),
+      policyNotice,
       message: insertedMessage || (await listConversationMessages(conversationId)).slice(-1)[0],
     };
   });

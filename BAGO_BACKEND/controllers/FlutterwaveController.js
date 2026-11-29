@@ -1,4 +1,5 @@
 import { buildAdditionalWeightQuote } from '../services/additionalWeightQuote.js';
+import { holdCheckoutFunding, releaseCheckoutFunding } from '../services/checkoutFunding.js';
 import crypto from 'crypto';
 import {
   isFlutterwaveConfigured,
@@ -115,9 +116,15 @@ function requireConfigured(res) {
 // ── Payment collection ──────────────────────────────────────────────────────
 
 export const initializeFlutterwavePayment = async (req, res, next) => {
+  let heldFundingId = null;
+  let fundingSummary = null;
   try {
     if (!requireConfigured(res)) return;
     const { amount, currency, packageId, tripId, requestId, additionalKg, metadata = {}, platform } = req.body || {};
+    // Bago 2.0: optional shipping credits / wallet balance towards a new
+    // booking. Off unless the app asks, so shipped apps behave as before.
+    const useCredits = req.body?.useCredits === true;
+    const useWallet = req.body?.useWallet === true;
     const user = req.user;
 
     let numericAmount = Number(amount);
@@ -204,6 +211,37 @@ export const initializeFlutterwavePayment = async (req, res, next) => {
     }
 
     const txRef = `BAGO-PAY-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+    let funding = null;
+    if ((useCredits || useWallet) && !requestId && authoritativePreview?.travelerId) {
+      try {
+        funding = await holdCheckoutFunding({
+          userId: user.id, quote: authoritativePreview, tripId, packageId, travelerId: authoritativePreview.travelerId,
+          provider: 'flutterwave', checkoutRef: txRef, providerReference: txRef, useCredits, useWallet,
+          walletLimit: req.body?.walletAmount ?? null,
+        });
+      } catch (fundingError) {
+        if (!fundingError.code) throw fundingError;
+        return res.status(fundingError.statusCode || 400).json({ success: false, code: fundingError.code, message: fundingError.message });
+      }
+      fundingSummary = {
+        checkoutRef: funding.checkout_ref,
+        total: Number(funding.total_amount),
+        credit: Number(funding.credit_amount),
+        wallet: Number(funding.wallet_amount),
+        charge: Number(funding.charge_amount),
+      };
+      if (funding.provider === 'bago_wallet') {
+        // Credits and wallet cover everything: no card step. The app books
+        // with paymentProvider 'bago_wallet' and this reference.
+        return res.status(200).json({
+          success: true, fullyFunded: true, paymentProvider: 'bago_wallet', reference: funding.checkout_ref,
+          amount: 0, currency: normalizedCurrency, funding: fundingSummary, preview: authoritativePreview,
+        });
+      }
+      numericAmount = Number(funding.charge_amount);
+      heldFundingId = funding.id;
+    }
     // Mobile opens checkout in a real Safari/Chrome-Custom-Tabs context (not an
     // embedded webview) so Apple Pay actually works — Flutterwave/Apple both
     // document that Apple Pay does not function inside a plain WKWebView.
@@ -236,6 +274,7 @@ export const initializeFlutterwavePayment = async (req, res, next) => {
     });
 
     if (!init.success) {
+      if (heldFundingId) await releaseCheckoutFunding(heldFundingId, 'processor_init_failed').catch(() => {});
       const normalizedMessage = String(init.message || '').toLowerCase();
       const currencyUnavailable =
         normalizedMessage.includes('currency') &&
@@ -261,6 +300,10 @@ export const initializeFlutterwavePayment = async (req, res, next) => {
       });
     }
 
+    // The checkout now exists at Flutterwave and may be paid: from here on the
+    // funding is only released by the expiry job, which checks payment status.
+    heldFundingId = null;
+
     await recordPaymentInitiated({
       provider: 'flutterwave',
       providerReference: txRef,
@@ -277,8 +320,10 @@ export const initializeFlutterwavePayment = async (req, res, next) => {
       amount: numericAmount,
       currency: normalizedCurrency,
       ...(authoritativePreview && { preview: authoritativePreview }),
+      ...(fundingSummary && { funding: fundingSummary }),
     });
   } catch (error) {
+    if (heldFundingId) await releaseCheckoutFunding(heldFundingId, 'processor_init_failed').catch(() => {});
     next(error);
   }
 };

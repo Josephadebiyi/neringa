@@ -76,6 +76,7 @@ export function getPostgresPool() {
       connectionString: SUPABASE_DB_URL,
       ssl: { rejectUnauthorized: false },
       max: 10,
+      connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 30000,
     });
   }

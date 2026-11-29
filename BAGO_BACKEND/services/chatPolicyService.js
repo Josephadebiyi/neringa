@@ -16,6 +16,11 @@ function parseJson(text = '') {
 }
 
 export async function classifyChatMessage(text = '') {
+  // Contact sharing always gets a reminder, even when moderation is disabled.
+  if (CONTACT_PATTERN.test(String(text))) {
+    return { flagged: true, warningOnly: true, confidence: 0.99, provider: 'rules',
+      reasonCode: 'contact_details_shared', reason: 'External contact details shared.' };
+  }
   const settings = await getAppSettings().catch(() => ({
     chatModerationEnabled: true,
     chatAiModerationEnabled: true,
@@ -67,6 +72,7 @@ Message: ${JSON.stringify(content)}`,
     return {
       flagged: parsed?.flagged === true &&
         confidence >= Math.max(0.75, Math.min(0.99, Number(settings.chatModerationConfidenceThreshold) || 0.9)),
+      warningOnly: parsed?.reasonCode === 'contact_details_shared',
       confidence,
       provider: 'anthropic',
       model: MODEL,

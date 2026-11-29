@@ -1,6 +1,9 @@
 import { queryOne } from '../lib/postgres/db.js';
+import { resolveServiceFeePercent } from './feeRules.js';
 
-// Bago's platform commission is intentionally fixed across every client and route.
+// Legacy fixed commission. Bago 2.0 fee rules (services/feeRules.js) replace it
+// per market once the `configurable_service_fee` flag is switched on; until
+// then every quote still uses 15%.
 export const DEFAULT_COMMISSION_RATE = 0.15;
 export const FIXED_PLATFORM_COMMISSION_PERCENT = 15;
 
@@ -36,7 +39,15 @@ function _toPercent(value, fallback) {
  * subtotal after platform fee. Traveler payout is never reduced.
  * senderInsurancePercent applied to declared item value when sender opts in.
  */
-export async function getFullPricingConfig() {
+export async function getFullPricingConfig(feeContext = null) {
+  const fee = feeContext
+    ? await resolveServiceFeePercent(feeContext)
+    : { percent: FIXED_PLATFORM_COMMISSION_PERCENT, ruleId: null, source: 'legacy_fixed' };
+  const feeFields = {
+    platformCommissionPercent: fee.percent,
+    serviceFeeRuleId: fee.ruleId,
+    serviceFeeSource: fee.source,
+  };
   try {
     const row = await queryOne(
       `SELECT value FROM public.bago_config WHERE key = 'app_settings'`,
@@ -44,7 +55,7 @@ export async function getFullPricingConfig() {
     if (row?.value) {
       const s = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
       return {
-        platformCommissionPercent: FIXED_PLATFORM_COMMISSION_PERCENT,
+        ...feeFields,
         processingFeePercent: 0,
         fxBufferPercent: 0,
         senderInsurancePercent: _toPercent(s?.senderInsurancePercent, DEFAULT_PRICING_CONFIG.senderInsurancePercent),
@@ -53,7 +64,7 @@ export async function getFullPricingConfig() {
   } catch (e) {
     console.warn('pricingService: could not read pricing config from bago_config:', e.message);
   }
-  return { ...DEFAULT_PRICING_CONFIG };
+  return { ...DEFAULT_PRICING_CONFIG, ...feeFields };
 }
 
 /**

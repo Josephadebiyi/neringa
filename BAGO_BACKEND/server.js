@@ -1,6 +1,11 @@
+import 'dotenv/config';
+import { operationalMonitoring } from './middleware/operationalMonitoring.js';
+import { reportIncident } from './services/operationalIncidents.js';
+import { startOperationalMonitoring } from './services/operationalJobs.js';
 import { previewAdditionalWeight } from './services/additionalWeightQuote.js';
 import { createStripePaymentIntent, getStripeCheckoutConfig, isStripeCheckoutEnabled, stripeConnectWebhook } from './controllers/StripeController.js';
 import express from 'express';
+import { securityHeaders } from './middleware/securityHeaders.js';
 import cors from 'cors';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import path from 'path';
@@ -8,6 +13,7 @@ import { fileURLToPath } from 'url';
 import { readdir, readFile } from 'fs/promises';
 import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
+import { csrfGuard } from './middleware/csrfGuard.js';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import fetch from 'node-fetch';
@@ -17,10 +23,13 @@ import cloudinary from 'cloudinary';
 import multer from 'multer';
 import { messageController } from './controllers/MessageController.js';
 import AdminRouter from './AdminRouter/AdminRouter.js';
+import bago2Router from './routers/bago2Router.js';
+import bago2AdminRouter from './AdminRouter/bago2AdminRouter.js';
 import priceRoutes from "./AdminRouter/priceperkgRoute.js";
 import { query as pgQuery, queryOne } from './lib/postgres/db.js';
 import { Resend } from 'resend';
 import { startEscrowAutoRelease } from './cron/escrowCron.js'
+import { startBago2Jobs } from './cron/bago2Cron.js'
 import { startFastPayoutRelease } from './cron/fastPayoutCron.js'
 import { startBirthdayGreetings } from './cron/birthdayCron.js'
 import { startBusinessGracePeriodCron } from './cron/businessGracePeriodCron.js'
@@ -55,6 +64,8 @@ if (process.env.ADMIN_SECRET_KEY === process.env.JWT_SECRET) {
 }
 
 const app = express();
+app.use(securityHeaders);
+app.use(operationalMonitoring);
 
 // Never send database, provider, filesystem, or stack details to a browser.
 // Many older controllers still pass `error.message` in their 5xx payloads;
@@ -230,6 +241,7 @@ async function runMigrations() {
     console.error('❌ Could not read migrations dir:', err.message);
     return;
   }
+  const failures = [];
   for (const file of files) {
     try {
       const sql = await readFile(path.join(migrationsDir, file), 'utf8');
@@ -237,8 +249,17 @@ async function runMigrations() {
       console.log(`✅ Migration applied: ${file}`);
     } catch (err) {
       console.error(`❌ Migration failed (${file}):`, err.message);
+      failures.push(file);
     }
   }
+  // Reliability tables are mandatory: do not serve traffic with a broken
+  // alert queue. Older migration failures remain visible to operators.
+  await pgQuery('SELECT id FROM public.operational_incidents LIMIT 0');
+  await pgQuery('SELECT id FROM public.reward_email_outbox LIMIT 0');
+  await pgQuery('SELECT id FROM public.shipment_reviews LIMIT 0');
+  await pgQuery('SELECT request_id FROM public.trip_reviews LIMIT 0');
+  for (const file of failures) await reportIncident({source: 'migration', code: file,
+    summary: 'A database migration failed during startup.', action: 'Review the migration and database logs, repair it safely, then verify schema readiness.'});
 }
 
 // Ensure the support_tickets table exists — runs each statement independently
@@ -362,6 +383,7 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ limit: process.env.FORM_BODY_LIMIT || '1mb', extended: true, parameterLimit: 100 }));
 app.use(cookieParser());
+app.use(csrfGuard(allowedOrigins));
 
 // Parse errors happen before route handlers; return a controlled response.
 // eslint-disable-next-line no-unused-vars
@@ -967,6 +989,9 @@ app.set('io', io);
 messageController(io);
 
 // ✅ Main Routes
+// Bago 2.0 (feature-flagged; mounted first so the v2 paths resolve here)
+app.use('/api/bago/v2', bago2Router);
+app.use('/api/Adminbaggo/v2', bago2AdminRouter);
 app.use('/api/bago', userRouter);
 app.use('/api/Adminbaggo', AdminRouter);
 app.use("/api/prices", priceRoutes);
@@ -1202,6 +1227,15 @@ app.get('/api/location/detect', async (req, res) => {
 });
 
 
+app.get('/ready', async (_req, res) => {
+  try {
+    await pgQuery({ text: 'SELECT id FROM public.operational_incidents LIMIT 0', query_timeout: 3000 });
+    res.json({ status: 'ready' });
+  } catch {
+    res.status(503).json({ status: 'unavailable' });
+  }
+});
+
 // ✅ Health check route
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString(), version: '1.0.1' });
@@ -1233,8 +1267,15 @@ async function startApplication() {
   await runMigrations();
   await ensureSupportTable();
 
+  if (!process.env.RESEND_API_KEY || !process.env.OPERATIONS_ALERT_EMAILS) {
+    await reportIncident({source: 'configuration', code: 'operations_email_setup',
+      summary: 'Operations email or database-outage fallback recipients are not fully configured.',
+      action: 'Configure RESEND_API_KEY, a verified RESEND_FROM sender, and OPERATIONS_ALERT_EMAILS in the hosting environment. Then retry failed alert emails from Operations incidents.'});
+  }
+  startOperationalMonitoring();
   startEscrowAutoRelease();
   startFastPayoutRelease();
+  startBago2Jobs();
   startCurrencyRateSync();
   startBirthdayGreetings();
   startBusinessGracePeriodCron();
@@ -2340,11 +2381,29 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ success: false, message: err.message || 'An unexpected error occurred.' });
 });
 
-// Catch unhandled promise rejections so the process does not crash
-process.on('unhandledRejection', (reason) => {
-  console.error('Unhandled promise rejection:', reason);
-});
+// Continuing after an unknown fatal error risks inconsistent process state.
+let terminating = false;
+function terminateAfterFatal(code) {
+  if (terminating) return;
+  terminating = true;
+  console.error(JSON.stringify({ event: 'fatal_process_error', code }));
+  const timer = setTimeout(() => process.exit(1), 5000);
+  timer.unref();
+  void reportIncident({ source: 'process', code, severity: 'critical',
+    summary: 'The API process encountered an unrecoverable error and is restarting.',
+    action: 'Inspect server logs and platform restart history; check any in-flight payment outcomes before retrying.' }).finally(() => {
+      httpServer.close(() => process.exit(1));
+    });
+}
+process.on('unhandledRejection', () => terminateAfterFatal('unhandled_rejection'));
+process.on('uncaughtException', () => terminateAfterFatal('uncaught_exception'));
 
-process.on('uncaughtException', (err) => {
-  console.error('Uncaught exception:', err);
-});
+function gracefulShutdown() {
+  const timer = setTimeout(() => process.exit(1), 10000);
+  timer.unref();
+  httpServer.close(() => process.exit(0));
+  io.disconnectSockets(true);
+  httpServer.closeIdleConnections?.();
+}
+process.once('SIGTERM', gracefulShutdown);
+process.once('SIGINT', gracefulShutdown);

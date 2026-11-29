@@ -53,7 +53,8 @@ async function ensureShipmentBreakdownColumns(client) {
       ADD COLUMN IF NOT EXISTS insurance_policy_data JSONB,
       ADD COLUMN IF NOT EXISTS insurance_status TEXT NOT NULL DEFAULT 'not_selected',
       ADD COLUMN IF NOT EXISTS insurance_error TEXT,
-      ADD COLUMN IF NOT EXISTS insurance_purchased_at TIMESTAMPTZ
+      ADD COLUMN IF NOT EXISTS insurance_purchased_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS service_fee_percent NUMERIC(6,3)
   `);
 }
 
@@ -138,6 +139,8 @@ function normalizeTrip(row) {
     fromCountry: row.from_country,
     toLocation: row.to_location,
     toCountry: row.to_country,
+    deliveryCategory: row.delivery_category ?? null,
+    vehicleSnapshot: row.vehicle_snapshot ?? null,
     departureDate: row.departure_date,
     arrivalDate: row.arrival_date,
     totalKg: toNumber(row.total_kg, toNumber(row.available_kg)),
@@ -1089,9 +1092,9 @@ export async function createShipmentRequestRecord({
           insurance, insurance_cost, estimated_departure, estimated_arrival,
           terms_accepted, terms_accepted_at, payment_info, insurance_status,
           traveler_payout, platform_commission, processing_fee, fx_buffer,
-          sender_shipping_fee, bago_net_revenue
+          sender_shipping_fee, bago_net_revenue, service_fee_percent
         )
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
         returning id
       `,
       [
@@ -1116,6 +1119,11 @@ export async function createShipmentRequestRecord({
         fxBuffer,
         senderShippingFee,
         bagoNetRevenue,
+        // Snapshot of the fee rate this booking was charged, so later fee-rule
+        // changes never alter an existing booking.
+        Number(travelerPayout) > 0 && Number(platformCommission) >= 0 && platformCommission != null
+          ? Number(((Number(platformCommission) / Number(travelerPayout)) * 100).toFixed(3))
+          : null,
       ],
     );
 
