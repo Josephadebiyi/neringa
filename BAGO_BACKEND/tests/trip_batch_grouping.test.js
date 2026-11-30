@@ -20,6 +20,16 @@ function trip(overrides) {
 }
 
 describe('groupTripsByBatch', () => {
+  it('uses an uploaded document from the posting even when the earliest date has no proof', () => {
+    const [group] = groupTripsByBatch([
+      trip({id:'early',batchId:'batch-1',departureDate:'2026-12-01',travelDocument:null}),
+      trip({id:'proof-owner',batchId:'batch-1',departureDate:'2026-12-03',travelDocument:'https://res.cloudinary.com/bago/proof.pdf'}),
+    ]);
+    expect(group._id).toBe('batch-1');
+    expect(group.proofTripId).toBe('proof-owner');
+    expect(group.travelDocument).toContain('proof.pdf');
+  });
+
   it('groups same-batch trips into one entry with a correct date count, sorted by departure date', () => {
     const trips = [
       trip({ id: 'a', batchId: 'batch-1', departureDate: '2026-09-03', createdAt: '2026-08-20T10:00:02.000Z' }),

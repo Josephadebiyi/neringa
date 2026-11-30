@@ -1,3 +1,4 @@
+import { routeKind, requiresTripProof } from '../../lib/trips/tripRules.js';
 import { query, queryOne } from '../../lib/postgres/db.js';
 import { sendPushNotification } from '../../services/pushNotificationService.js';
 import { sendTripApprovedEmail, sendTripDeclinedEmail } from '../../services/emailNotifications.js';
@@ -42,6 +43,7 @@ function normalizeTrip(row) {
     landmark: row.landmark,
     travelDocument: getViewableDocumentUrl(row.travel_document_url),
     travelDocumentVerified: row.travel_document_verified,
+    proofRequired: requiresTripProof(routeKind({fromLocation:row.from_location,fromCountry:row.from_country,toLocation:row.to_location,toCountry:row.to_country}),row.travel_means,row.account_type === 'company'),
     collectionCity: row.collection_city,
     collectionCountry: row.collection_country,
     createdAt: row.created_at,
@@ -153,12 +155,16 @@ export function groupTripsByBatch(trips) {
     group.sort((a, b) => new Date(a.departureDate) - new Date(b.departureDate));
     const first = group[0];
     const statuses = new Set(group.map((t) => t.status));
+    const proof = group.find(t => typeof t.travelDocument === 'string' && t.travelDocument.trim());
     const groupKey = first.batchId || first.id;
     return {
       ...first,
       id: groupKey,
       _id: groupKey,
       batchId: groupKey,
+      travelDocument: proof?.travelDocument || null,
+      proofTripId: proof?.id || null,
+      proofRequired: group.some(t => t.proofRequired !== false),
       tripIds: group.map((t) => t.id),
       dateCount: group.length,
       dates: group.map((t) => ({
@@ -567,7 +573,12 @@ function sniffDocumentType(buffer) {
 export const downloadTripProof = async (req, res) => {
   try {
     const row = await queryOne(
-      `select travel_document_url from public.trips where id = $1`,
+      `WITH target AS (SELECT id, batch_id FROM public.trips WHERE id = $1)
+       SELECT id, travel_document_url FROM public.trips
+       WHERE NULLIF(btrim(travel_document_url), '') IS NOT NULL
+         AND (id = $1 OR batch_id = $1 OR batch_id = (SELECT batch_id FROM target))
+       ORDER BY (id = $1) DESC, travel_document_uploaded_at DESC NULLS LAST, created_at DESC, id
+       LIMIT 1`,
       [req.params.id],
     );
     const stored = String(row?.travel_document_url || '').trim();
