@@ -1,3 +1,4 @@
+import { resolveTripRoute, routeDistanceKm } from '../services/verifiedTripRoute.js';
 import { submitShipmentReview } from '../services/shipmentReviews.js';
 import crypto from 'crypto';
 import cloudinary from 'cloudinary';
@@ -17,7 +18,7 @@ import {
 import { getShipmentRequestById } from '../lib/postgres/shipping.js';
 import { sendNewTripAdminNotification } from '../services/emailNotifications.js';
 import { validateTripInput, isSameRoute } from '../lib/trips/validateTripInput.js';
-import { checkTripRules, normalizeTransport, storedTransport } from '../lib/trips/tripRules.js';
+import { checkTripRules, normalizeTransport, storedTransport, routeKind, requiresTripProof } from '../lib/trips/tripRules.js';
 import { isFeatureEnabled } from '../services/featureFlags.js';
 import { getVehicle, licenceRequirement, vehicleSnapshot } from '../services/vehicleService.js';
 import { query } from '../lib/postgres/db.js';
@@ -61,13 +62,13 @@ export const AddAtrip = async (req, res, next) => {
     return res.status(401).json({ message: "User not authenticated" });
   }
   const userid = req.user.id || req.user._id;
-  const {
+  let {
     fromLocation, fromCountry, toLocation, toCountry,
     collectionCity, collectionCountry,
     departureDate, departureDates, arrivalDate, availableKg, travelMeans,
     pricePerKg, currency, landmark, travelDocument,
     // Bago 2.0 (new apps only): kind of trip, saved vehicle, package sizes.
-    tripKind, vehicleId, packageSizes,
+    tripKind, vehicleId, packageSizes, fromPlaceId, toPlaceId,
   } = req.body;
 
   try {
@@ -95,10 +96,22 @@ export const AddAtrip = async (req, res, next) => {
     // Older apps don't send tripKind and keep the original behaviour.
     let rules = null;
     let vehicleRow = null;
+    let verifiedKind;
+    let verifiedDistanceKm;
+    if (fromPlaceId || toPlaceId) {
+      const route = await resolveTripRoute(fromPlaceId, toPlaceId);
+      verifiedKind = route.kind;
+      verifiedDistanceKm = routeDistanceKm(route.from, route.to);
+      fromLocation = route.from.formatted;
+      fromCountry = route.from.country;
+      toLocation = route.to.formatted;
+      toCountry = route.to.country;
+      tripKind = verifiedKind;
+    }
     if (tripKind) {
       rules = checkTripRules({
         tripKind, travelMeans, availableKg, isBusiness: isBusinessAccount,
-        fromLocation, fromCountry, toLocation, toCountry,
+        fromLocation, fromCountry, toLocation, toCountry, verifiedKind, verifiedDistanceKm,
       });
       if (rules.error) return res.status(rules.error.status).json(rules.error.body);
       if (rules.kind === 'local' && !(await isFeatureEnabled('local_trips', { country: user.country }))) {
@@ -171,7 +184,7 @@ export const AddAtrip = async (req, res, next) => {
         landmark: landmark || '',
         travelDocument: travelDocumentUrl,
         // Trips inside one city don't need a travel document.
-        proofExempt: isBusinessAccount || isLocalTrip,
+        proofExempt: !requiresTripProof(rules?.kind || routeKind({ fromLocation, fromCountry, toLocation, toCountry }), rules?.transport || travelMeans, isBusinessAccount),
         batchId,
         ...(autoApprove && { status: 'active' }),
       });
@@ -318,8 +331,15 @@ export const UpdateTrip = async (req, res, next) => {
       updates.currency = currency;
     }
 
-    // Handle travel document update
+    // Handle travel document update. An edited flight/international trip is
+    // reviewed again, even if the old domestic road trip was proof-exempt.
     const { travelDocument: travelDocRaw } = req.body;
+    const nextKind = routeKind({ fromLocation: nextFromLocation, fromCountry: nextFromCountry, toLocation: nextToLocation, toCountry: nextToCountry });
+    const needsProof = requiresTripProof(nextKind, travelMeans || existing.travelMeans, req.user.accountType === 'company' || req.user.account_type === 'company');
+    if (needsProof && !travelDocRaw && !existing.travelDocument) {
+      return res.status(400).json({ message: 'Upload trip proof for international trips or flights.', code: 'TRIP_PROOF_REQUIRED' });
+    }
+    updates.travel_document_verified = !needsProof;
     if (travelDocRaw) {
       updates.travel_document_url = await uploadTravelDocument(travelDocRaw, userId);
       updates.travel_document_uploaded_at = new Date();

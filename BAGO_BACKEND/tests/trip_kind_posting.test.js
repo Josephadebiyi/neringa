@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   findProfileById: vi.fn(),
+  placeDetails: vi.fn(),
   createTripRecord: vi.fn(),
   query: vi.fn(),
   flags: {},
@@ -10,6 +11,7 @@ const m = vi.hoisted(() => ({
   licenceRequirement: vi.fn(),
 }));
 
+vi.mock('../services/placesProxy.js', () => ({ placeDetails: m.placeDetails }));
 vi.mock('../lib/postgres/profiles.js', () => ({ findProfileById: m.findProfileById }));
 vi.mock('../lib/postgres/trips.js', () => ({
   createTripRecord: m.createTripRecord, listTripsByUserId: vi.fn(), getTripById: vi.fn(), getTripOwnedByUser: vi.fn(),
@@ -87,9 +89,24 @@ describe('posting trips by kind', () => {
     expect(m.createTripRecord).not.toHaveBeenCalled();
   });
 
-  it('long trips by individuals still need proof', async () => {
+  it('domestic road trips do not need proof', async () => {
     await post({ tripKind: 'intercity', toLocation: 'Abuja', travelMeans: 'bus', availableKg: 20 });
+    expect(m.createTripRecord.mock.calls[0][0].proofExempt).toBe(true);
+  });
+
+  it('domestic flights and international journeys require proof', async () => {
+    await post({ tripKind:'intercity',toLocation:'Abuja',travelMeans:'airplane',availableKg:20 });
     expect(m.createTripRecord.mock.calls[0][0].proofExempt).toBe(false);
+    m.createTripRecord.mockClear();
+    await post({ tripKind:'international',toLocation:'London',toCountry:'United Kingdom',travelMeans:'car',availableKg:20 });
+    expect(m.createTripRecord.mock.calls[0][0].proofExempt).toBe(false);
+  });
+
+  it('verifies Getafe to Alcobendas from signed place details and removes proof', async () => {
+    m.placeDetails.mockImplementation(async ({placeId}) => ({ countryCode:'ES',country:'Spain',region:'Madrid',city:placeId==='from'?'Getafe':'Alcobendas',formatted:placeId==='from'?'Getafe, Madrid, Spain':'Alcobendas, Madrid, Spain',lat:placeId==='from'?40.3083:40.5373,lng:-3.7 }));
+    const r = await post({fromPlaceId:'from',toPlaceId:'to',tripKind:'intercity',travelMeans:'car'});
+    expect(r.code).toBe(201);
+    expect(m.createTripRecord.mock.calls[0][0]).toMatchObject({fromLocation:'Getafe, Madrid, Spain',toLocation:'Alcobendas, Madrid, Spain',proofExempt:true});
   });
 
   it('asks for a driving licence only to drive between cities', async () => {

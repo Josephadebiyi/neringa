@@ -35,6 +35,7 @@ try {
     'migrations/20261130_local_trips_live_tracking.sql',
     'migrations/20261130_referral_activity_requirement.sql',
     'migrations/20261201_rewards_multi_currency.sql',
+    'migrations/20261202_enable_local_trip_posting.sql',
   ]) run('psql', ['-v', 'ON_ERROR_STOP=1', '-f', file]);
   // Suites truncate shared fixtures, so they must not run concurrently.
   run('npm', ['test', '--', '--no-file-parallelism'], { env: { ...env,

@@ -52,7 +52,8 @@ export function normalizeTransport(value) {
 }
 
 /** The kind a route actually is, from its cities and countries. */
-export function routeKind({ fromLocation, fromCountry, toLocation, toCountry }) {
+export function routeKind({ fromLocation, fromCountry, toLocation, toCountry, verifiedKind }) {
+  if (TRIP_KINDS.includes(verifiedKind)) return verifiedKind;
   const fc = normalizeLocation(fromCountry);
   const tc = normalizeLocation(toCountry);
   if (fc && tc && fc !== tc) return 'international';
@@ -85,6 +86,10 @@ export function checkTripRules({ tripKind, travelMeans, availableKg, isBusiness,
     return { error: { status: 400, body: { message: 'Choose how you are travelling.', errorType: 'TRANSPORT_REQUIRED' } } };
   }
   const rule = TRANSPORT_RULES[transport];
+  if (transport === 'flight' && route.verifiedDistanceKm != null && route.verifiedDistanceKm < 200) {
+    return { error: { status: 400, body: { message: 'Airplane is not offered for routes shorter than 200 km. Choose road or rail transport.', errorType: 'TRANSPORT_NOT_ALLOWED' } } };
+  }
+
   if (!rule.kinds.includes(kind)) {
     return {
       error: {
@@ -116,7 +121,7 @@ export function checkTripRules({ tripKind, travelMeans, availableKg, isBusiness,
     maxKg,
     // Trips inside one city don't need a travel document; long trips by
     // individuals still do (business accounts are exempt as before).
-    proofRequired: kind !== 'local' && !isBusiness,
+    proofRequired: requiresTripProof(kind, transport, isBusiness),
   };
 }
 
@@ -133,6 +138,11 @@ export function publicTripRules({ isBusiness = false } = {}) {
       role: r.role,
       usesVehicle: r.vehicle,
     })),
-    proofRequiredFor: isBusiness ? [] : ['intercity', 'international'],
+    proofRequiredFor: isBusiness ? [] : ['international'],
+    proofRequiredTransports: isBusiness ? [] : ['flight'],
   };
+}
+
+export function requiresTripProof(kind, transport, isBusiness = false) {
+  return !isBusiness && (kind === 'international' || normalizeTransport(transport) === 'flight');
 }
