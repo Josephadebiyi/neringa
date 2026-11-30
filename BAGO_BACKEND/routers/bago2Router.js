@@ -60,11 +60,11 @@ router.get('/features', isAuthenticated, handle(null, async (req) => {
 }));
 
 // --- Addresses and classification ---------------------------------------
-router.get('/places/autocomplete', isAuthenticated, placesLimiter, handle('places_autocomplete', (req) => autocomplete({
+router.get('/places/autocomplete', publicLimiter, handle('places_autocomplete', (req) => autocomplete({
   input: req.query.input, sessionToken: req.query.sessionToken, lat: req.query.lat, lng: req.query.lng,
   countryCode: req.query.country, language: req.query.lang,
 })));
-router.get('/places/details', isAuthenticated, placesLimiter, handle('places_autocomplete', (req) => placeDetails({
+router.get('/places/details', publicLimiter, handle('places_autocomplete', (req) => placeDetails({
   placeId: req.query.placeId, sessionToken: req.query.sessionToken, language: req.query.lang,
 })));
 

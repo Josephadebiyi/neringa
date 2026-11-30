@@ -37,6 +37,7 @@ vi.mock('../Auth/AdminAuthentication.js', () => ({
 vi.mock('../services/supportAutomationService.js', () => ({
   adminHasPermission: (admin, permission) => admin.permissions.includes(permission),
 }));
+vi.mock('../services/placesProxy.js', () => ({ autocomplete: async () => ({suggestions:[]}), placeDetails: async () => ({country:'Spain',countryCode:'ES',lat:40,lng:-3}) }));
 vi.mock('../lib/postgres/audit.js', () => ({ createAuditLog: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../services/currencyConverter.js', () => ({ convertCurrency: async (a) => a }));
 
@@ -75,6 +76,14 @@ d('Bago 2.0 routes', () => {
   async function user(kyc = 'approved') {
     return (await q(`INSERT INTO public.profiles (first_name, country, kyc_status) VALUES ('Ada', 'Nigeria', $1) RETURNING id`, [kyc]))[0].id;
   }
+
+  it('allows rate-limited public address lookup while private account routes stay protected', async () => {
+    await q(`UPDATE public.feature_flags SET enabled = TRUE WHERE key = 'places_autocomplete'`);
+    flags.__resetFeatureFlagCache();
+    expect((await call('/api/bago/v2/places/autocomplete?input=Getafe')).status).toBe(200);
+    expect((await call('/api/bago/v2/places/details?placeId=test')).status).toBe(200);
+    expect((await call('/api/bago/v2/vehicles')).status).toBe(401);
+  });
 
   it('hides every feature until its flag is on', async () => {
     const id = await user();
