@@ -48,7 +48,8 @@ describe('admin email action tokens', () => {
     const [payload, sig] = token.split('.');
     const forged = Buffer.from(JSON.stringify({ c: 'c1', e: 'a@b.com', a: 'keep_locked', x: now + 1e9 })).toString('base64url');
     expect(verifyChatActionToken(`${forged}.${sig}`, now)).toBeNull();
-    expect(verifyChatActionToken(`${payload}.x${sig.slice(1)}`, now)).toBeNull();
+    const alteredSignature = `${sig[0] === 'x' ? 'y' : 'x'}${sig.slice(1)}`;
+    expect(verifyChatActionToken(`${payload}.${alteredSignature}`, now)).toBeNull();
     expect(verifyChatActionToken(token, now + 8 * 24 * 3600 * 1000)).toBeNull();
   });
 });

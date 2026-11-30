@@ -114,7 +114,6 @@ export const initializeFlutterwavePayment = async (req, res, next) => {
   let heldFundingId = null;
   let fundingSummary = null;
   try {
-    if (!requireConfigured(res)) return;
     const { amount, currency, packageId, tripId, requestId, additionalKg, metadata = {}, platform } = req.body || {};
     // Bago 2.0: optional shipping credits / wallet balance towards a new
     // booking. Off unless the app asks, so shipped apps behave as before.
@@ -254,6 +253,16 @@ export const initializeFlutterwavePayment = async (req, res, next) => {
       ? 'com.deracali.boltexponativewind.payments://callback'
       : `${FRONTEND_URL}/payment/callback`;
 
+    // A balance-only booking has already returned above. External processor
+    // configuration matters only when there is a remaining amount to charge.
+    if (!isFlutterwaveConfigured()) {
+      if (heldFundingId) {
+        await releaseCheckoutFunding(heldFundingId, 'processor_not_configured');
+        heldFundingId = null;
+      }
+      requireConfigured(res);
+      return;
+    }
     const init = await initializePayment({
       txRef,
       amount: numericAmount,
