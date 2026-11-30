@@ -12,7 +12,8 @@
     "config:check": "node scripts/checkConfiguration.js",
     "dr:backup": "bash scripts/dr/backup.sh",
     "dr:verify": "bash scripts/dr/verify-latest.sh",
-    "dr:restore": "bash scripts/dr/restore.sh"
+    "dr:restore": "bash scripts/dr/restore.sh",
+    "test:integration": "node scripts/testIntegration.js"
   },
   "keywords": [],
   "author": "",

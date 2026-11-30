@@ -111,8 +111,8 @@ d('rewards engine (Postgres)', () => {
   it('gives the bonus in the user’s own currency, and charges the budget in the campaign currency', async () => {
     // A campaign covering the UK too; a UK user paying in GBP (test rate: 1 USD = 1500 NGN).
     await q(`UPDATE public.reward_campaigns SET extra_countries = ARRAY['GB']`);
-    const [p] = await q(`INSERT INTO public.profiles (first_name, country, kyc_status, preferred_currency)
-                         VALUES ('Jo', 'United Kingdom', 'approved', 'USD') RETURNING id`);
+    const [p] = await q(`INSERT INTO public.profiles (first_name, country, kyc_status, preferred_currency, email)
+                         VALUES ('Jo', 'United Kingdom', 'approved', 'USD', 'jo@example.test') RETURNING id`);
     await q(`INSERT INTO public.wallet_accounts (user_id, currency) VALUES ($1, 'USD')`, [p.id]);
     const r = await engine.onKycApproved(p.id);
     expect(r.entry.currency).toBe('USD');
@@ -125,7 +125,9 @@ d('rewards engine (Postgres)', () => {
     expect(program).toMatchObject({ currency: 'USD', campaignCurrency: 'NGN' });
     expect(program.welcomeCredit).toBeCloseTo(1.33, 2);
     expect(program.original.welcomeCredit).toBe(2000);
-    expect(program.cashPerReferral).toBeCloseTo(1000 / 1500, 2);
+    // Each milestone is paid and rounded separately: 0.13 + 0.20 + 0.33.
+    expect(program.cashPerReferral).toBe(0.66);
+    expect(program.cashPerReferral).toBe(program.milestones.reduce((sum, m) => sum + m.cash, 0));
   });
 
   it('does not apply a Nigerian campaign to a user in another market', async () => {
@@ -195,6 +197,77 @@ d('rewards engine (Postgres)', () => {
     const dash = await engine.getReferralDashboard(referrer);
     expect(dash.totals).toMatchObject({ referred: 1, verified: 1, active: 1, successful: 1, paidCash: 1000 });
     expect(dash.people[0].name).toBe('Referral 1'); // no consent -> no first name
+  });
+
+  async function revisedCampaign() {
+    await q(`UPDATE public.reward_campaigns SET first_shipment_credit = 0,
+      referral_milestones = $1::jsonb`, [JSON.stringify([
+      { key: 'verified_active_friend', cash: 1000 },
+      { key: 'first_real_spend', cash: 500 },
+    ])]);
+  }
+
+  async function paidDelivery(friend, { cash = 3000, status = 'completed' } = {}) {
+    const id = await completedShipment(friend, 3000);
+    await q(`UPDATE public.shipment_requests SET payment_status = 'paid_escrow', status = $2 WHERE id = $1`, [id, status]);
+    const [r] = await q(`SELECT traveler_id FROM public.shipment_requests WHERE id = $1`, [id]);
+    await q(`INSERT INTO public.checkout_fundings
+      (checkout_ref,user_id,trip_id,package_id,traveler_id,currency,total_amount,credit_amount,charge_amount,provider,quote,status,request_id,expires_at)
+      VALUES ($1,$2,gen_random_uuid(),gen_random_uuid(),$3,'NGN',3000,$4,$5,'flutterwave','{}','consumed',$6,now())`,
+      [crypto.randomUUID(),friend,r.traveler_id,3000-cash,cash,id]);
+    return id;
+  }
+
+  it('queues exactly one welcome explanation email with the actual credited amount', async () => {
+    const id = await user();
+    await engine.onKycApproved(id);
+    await engine.onKycApproved(id);
+    const emails = await q(`SELECT * FROM public.reward_email_outbox`);
+    expect(emails).toHaveLength(1);
+    expect(emails[0].body).toContain('NGN 2000.00');
+    expect(emails[0].body).toContain('not cash');
+  });
+
+  it('pays 1000 only after approved KYC and paid booking, then 500 on real-money completion, once', async () => {
+    await revisedCampaign();
+    const referrer = await user();
+    const friend = await user({ referredBy: referrer });
+    await engine.onKycApproved(friend);
+    expect(await q(`SELECT * FROM public.referral_milestone_rewards`)).toHaveLength(0);
+    const id = await paidDelivery(friend, { status: 'accepted' });
+    await engine.onReferralActivity(friend);
+    expect((await q(`SELECT milestone_key FROM public.referral_milestone_rewards`)).map(r => r.milestone_key)).toEqual(['verified_active_friend']);
+    await q(`UPDATE public.shipment_requests SET status = 'completed' WHERE id = $1`, [id]);
+    await engine.onShipmentCompleted(id);
+    await engine.onShipmentCompleted(id);
+    expect(await engine.releaseDueReferralCash()).toBe(2);
+    expect(await engine.releaseDueReferralCash()).toBe(0);
+    const [wallet] = await q(`SELECT available_balance FROM public.wallet_accounts WHERE user_id = $1`, [referrer]);
+    expect(Number(wallet.available_balance)).toBe(1500);
+  });
+
+  it('does not give the extra 500 for a credits-only completed delivery', async () => {
+    await revisedCampaign();
+    const referrer = await user();
+    const friend = await user({ referredBy: referrer });
+    const id = await paidDelivery(friend, { cash: 0 });
+    await engine.onShipmentCompleted(id);
+    const rows = await q(`SELECT milestone_key FROM public.referral_milestone_rewards`);
+    expect(rows.some(r => r.milestone_key === 'first_real_spend')).toBe(false);
+  });
+
+  it('holds both revised rewards if the triggering payment is refunded before release', async () => {
+    await revisedCampaign();
+    const referrer = await user();
+    const friend = await user({ referredBy: referrer });
+    const id = await paidDelivery(friend);
+    await engine.onShipmentCompleted(id);
+    await q(`UPDATE public.shipment_requests SET payment_status = 'refunded', status = 'refund_approved' WHERE id = $1`, [id]);
+    await q(`UPDATE public.checkout_fundings SET status = 'refunded' WHERE request_id = $1`, [id]);
+    expect(await engine.releaseDueReferralCash()).toBe(0);
+    const rows = await q(`SELECT status FROM public.referral_milestone_rewards`);
+    expect(rows).toHaveLength(2);
+    expect(rows.every(r => r.status === 'held_for_review')).toBe(true);
   });
 
   it('ignores shipments the referrer delivered themselves', async () => {

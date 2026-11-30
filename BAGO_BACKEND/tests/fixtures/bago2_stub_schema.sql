@@ -12,3 +12,5 @@ ALTER TABLE public.shipment_requests ADD COLUMN payment_info jsonb;
 ALTER TABLE public.shipment_requests ADD COLUMN tracking_number text;
 ALTER TABLE public.trips ADD COLUMN updated_at timestamptz;
 ALTER TABLE public.profiles ADD COLUMN preferred_currency text;
+
+ALTER TABLE public.shipment_requests ADD COLUMN payment_status text;

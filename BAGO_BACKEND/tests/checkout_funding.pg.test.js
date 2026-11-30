@@ -32,7 +32,7 @@ let ids;
 
 async function setup({ wallet = 0, welcome = true, walletCurrency = 'NGN' } = {}) {
   // Residence (payment) currency NGN, as every Nigerian account has.
-  const [s] = await q(`INSERT INTO public.profiles (first_name, country, kyc_status, preferred_currency) VALUES ('Ada', 'Nigeria', 'approved', 'NGN') RETURNING id`);
+  const [s] = await q(`INSERT INTO public.profiles (first_name, country, kyc_status, preferred_currency, email) VALUES ('Ada', 'Nigeria', 'approved', 'NGN', 'ada@example.test') RETURNING id`);
   const [t] = await q(`INSERT INTO public.profiles (first_name, country, kyc_status) VALUES ('Tunde', 'Nigeria', 'approved') RETURNING id`);
   await q(`INSERT INTO public.wallet_accounts (user_id, currency, available_balance) VALUES ($1, $2, $3), ($4, 'NGN', 0)`, [s.id, walletCurrency, wallet, t.id]);
   if (welcome) await engine.onKycApproved(s.id);
