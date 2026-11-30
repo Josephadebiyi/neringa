@@ -51,11 +51,11 @@ export default function Login() {
     const pendingTrip = peekPendingTripRedirect();
     const redirectPath = pendingTrip
         ? '/send-package'
-        : (searchParams.get('redirect')?.startsWith('/') ? searchParams.get('redirect') : '/dashboard');
+        : (/^\/(?![\/\\])/.test(searchParams.get('redirect') || '') ? searchParams.get('redirect') : '/dashboard');
 
     const goToRedirect = () => {
         const trip = consumePendingTripRedirect();
-        navigate(redirectPath, trip ? { state: { trip } } : undefined);
+        navigate(trip ? `/send-package?trip=${encodeURIComponent(trip.id || trip._id)}` : redirectPath, trip ? { state: { trip } } : undefined);
     };
 
     useEffect(() => {

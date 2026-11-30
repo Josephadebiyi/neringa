@@ -59,3 +59,6 @@ export function cacheWallet(user, wallet) {
     if (!id) return;
     sessionStorage.setItem(`bago_wallet_${id}`, JSON.stringify({ ...wallet, confirmed: true }));
 }
+
+// Compatibility for shared booking forms: account checkout currency, never a payout bank currency.
+export function getUserAccountCurrency(user, fallback = 'USD') { return getUserPaymentCurrency(user, fallback); }

@@ -1,3 +1,4 @@
+import { consumePendingTripRedirect } from '../utils/pendingTrip';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
@@ -104,6 +105,7 @@ export default function Verify() {
     const { user, isAuthenticated, loading: authLoading, refreshUser } = useAuth();
     const { t } = useLanguage();
     const navigate = useNavigate();
+    const returnToBooking = () => { const trip = consumePendingTripRedirect(); navigate(trip ? `/send-package?trip=${encodeURIComponent(trip.id || trip._id)}` : '/dashboard', trip ? {state:{trip}} : undefined); };
 
     const pollRef = useRef(null);
 
@@ -809,7 +811,7 @@ function ApprovedCard({ navigate }) {
                     </p>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
-                    <button onClick={() => navigate('/dashboard')} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
+                    <button onClick={returnToBooking} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
                         Go to Dashboard
                     </button>
                     <button onClick={() => navigate('/post-trip')} className="w-full bg-[#5845D8] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#4838B5] transition-all">
@@ -839,7 +841,7 @@ function PendingCard({ navigate, onResubmit }) {
                     </p>
                 </div>
                 <div className="flex flex-col gap-3">
-                    <button onClick={() => navigate('/dashboard')} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
+                    <button onClick={returnToBooking} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
                         Back to Dashboard
                     </button>
                     <button onClick={onResubmit} className="w-full border-2 border-[#5845D8] text-[#5845D8] py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#5845D8] hover:text-white transition-all">
@@ -1027,7 +1029,7 @@ function ReviewCard({ navigate }) {
                         support@sendwithbago.com
                     </a>
                 </p>
-                <button onClick={() => navigate('/dashboard')} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
+                <button onClick={returnToBooking} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
                     Back to Dashboard
                 </button>
             </div>
@@ -1059,7 +1061,7 @@ function BlockedCard({ navigate }) {
                         support@sendwithbago.com
                     </a>
                 </p>
-                <button onClick={() => navigate('/dashboard')} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
+                <button onClick={returnToBooking} className="w-full bg-[#012126] text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-[#0a262c] transition-all">
                     Back to Dashboard
                 </button>
             </div>

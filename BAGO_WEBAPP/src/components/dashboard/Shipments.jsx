@@ -1,3 +1,4 @@
+import ShipmentReview from '../ShipmentReview';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import api from '../../api';
@@ -145,21 +146,9 @@ export default function Shipments({ onNavigateToChat }) {
             const res = await api.get('/api/bago/recentOrder');
             const payload = res.data?.data || res.data?.requests || res.data || [];
             const senderShipments = asArray(payload).filter(r => r?.role === 'sender');
-            const expiredDrafts = senderShipments.filter(isDraftExpired);
             const myShipments = senderShipments.filter(r => !isDraftExpired(r));
             setRequests(myShipments);
-            // Expired unpaid package records should not accumulate indefinitely.
-            // This is best-effort: filtering keeps the UI clean even if deletion
-            // is temporarily unavailable.
-            expiredDrafts.forEach((draft) => {
-                const requestId = rid(draft);
-                const packageId = pkg(draft)?._id || pkg(draft)?.id;
-                if (requestId) {
-                    api.delete(`/api/bago/request/${requestId}`).catch(() => {});
-                } else if (packageId) {
-                    api.delete(`/api/bago/package/${packageId}`).catch(() => {});
-                }
-            });
+            // Listing shipments is read-only. The server owns expiry and cleanup.
         } catch (err) {
             // Previously silently failed here — any failure (network blip,
             // slow/cold-starting backend, a 500) rendered as "no shipments
@@ -369,6 +358,7 @@ export default function Shipments({ onNavigateToChat }) {
                                             {destinationCity(req)}
                                         </span>
                                     </div>
+                                    {rid(req) && <a href={`/live-tracking/${encodeURIComponent(rid(req))}`} className="text-sm font-bold text-[#5845D8]">View delivery tracking →</a>}
                                     <div className="flex flex-wrap justify-center md:justify-start gap-2 mt-1">
                                         {paymentDraft ? (
                                             <div className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 rounded-lg border border-amber-100 shadow-sm">
@@ -416,6 +406,7 @@ export default function Shipments({ onNavigateToChat }) {
                                     </div>
                                 </div>
 
+                                <ShipmentReview requestId={rid(req)} status={req.status}/>
                                 {/* Status + actions */}
                                 <div className="flex flex-col items-center md:items-end gap-3">
                                     <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shadow-sm ${statusColor(req)}`}>

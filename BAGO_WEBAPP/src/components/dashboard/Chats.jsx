@@ -649,7 +649,7 @@ export default function Chats({ user, selectedConv, setSelectedConv, onTabChange
                                         onClick={() => setShowAddKgModal(true)}
                                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#5845D8]/20 bg-[#5845D8]/5 text-[#5845D8] hover:bg-[#5845D8]/10 font-semibold text-[11px] "
                                     >
-                                        <Plus size={11} /> Add KG
+                                        <Plus size={11} /> Overweight · add kg
                                     </button>
                                 )}
                                 <button

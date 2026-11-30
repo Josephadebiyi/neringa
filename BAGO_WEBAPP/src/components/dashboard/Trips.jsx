@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import api from '../../api';
-import { Plane, Trash2, Edit3, Plus, Weight, RefreshCw, X, ChevronDown, TrendingUp, RotateCcw, History, Calendar } from 'lucide-react';
+import { Plane, Trash2, Edit3, Plus, Weight, RefreshCw, X, ChevronDown, TrendingUp, RotateCcw, History, Calendar, Share2 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import JourneyMap from '../JourneyMap';
 
@@ -405,6 +405,11 @@ export default function Trips() {
                         </>
                     )}
 
+                    {!isHistory && !['pending_admin_review','rejected','cancelled'].includes(String(trip.status).toLowerCase()) && <button type="button" onClick={async()=>{
+                        const url=`https://sendwithbago.com/trip/${encodeURIComponent(tripId)}`;
+                        try { if(navigator.share) await navigator.share({title:'Book a delivery on my Bago trip',url}); else if(navigator.clipboard?.writeText) {await navigator.clipboard.writeText(url); alert('Trip link copied.');} else {window.prompt('Copy your trip link',url);} }
+                        catch(error){if(error.name!=='AbortError')window.prompt('Copy your trip link',url);}
+                    }} className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-sm font-semibold text-[#5845D8]"><Share2 size={15}/>Share trip</button>}
                     <button
                         onClick={() => setExpandedTripId(expandedTripId === tripId ? null : tripId)}
                         className="w-full flex items-center justify-center gap-1.5 py-2 mb-3 rounded-xl bg-gray-50 hover:bg-gray-100 transition-colors text-[8px] font-black text-gray-400 uppercase tracking-widest"

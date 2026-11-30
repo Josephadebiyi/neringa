@@ -1,248 +1,73 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle, Copy, Gift, Loader2, Share2, Users, Wallet } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Copy, Gift, Share2 } from 'lucide-react';
 import api from '../../api';
+import { getUserDisplayCurrency } from '../../utils/userCurrency';
 
-const FALLBACK_RATES = {
-    USD: 1,
-    EUR: 0.92,
-    GBP: 0.78,
-    NGN: 1500,
-    GHS: 15,
-    KES: 130,
-    ZAR: 18.5,
-    CAD: 1.35,
-    AUD: 1.5,
-};
-
-function money(amount, currency = 'USD') {
-    return `${currency} ${Number(amount || 0).toLocaleString(undefined, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-    })}`;
-}
-
-function convertFallback(amount, fromCurrency, toCurrency) {
-    const numeric = Number(amount || 0);
-    const from = String(fromCurrency || toCurrency || 'USD').toUpperCase();
-    const to = String(toCurrency || from || 'USD').toUpperCase();
-    if (!numeric || numeric <= 0) return 0;
-    if (from === to) return numeric;
-    const fromRate = from === 'USD' ? 1 : FALLBACK_RATES[from];
-    const toRate = to === 'USD' ? 1 : FALLBACK_RATES[to];
-    if (!fromRate || !toRate) return 0;
-    return Number(((numeric * toRate) / fromRate).toFixed(4));
-}
-
-function rewardMoney(settings, amountKey, currencyKey, baseAmountKey, baseCurrency, displayCurrency, defaultBaseAmount = 0) {
-    const amount = Number(settings?.[amountKey]);
-    const configuredBaseAmount = Number(settings?.[baseAmountKey]);
-    const baseAmount = Number.isFinite(configuredBaseAmount) && configuredBaseAmount > 0
-        ? configuredBaseAmount
-        : Number(defaultBaseAmount || 0);
-    const currency = String(settings?.[currencyKey] || displayCurrency || baseCurrency).toUpperCase();
-    const hasPositiveAmount = Number.isFinite(amount) && amount > 0;
-    const hasPositiveBase = Number.isFinite(baseAmount) && baseAmount > 0;
-    if ((hasPositiveAmount || !hasPositiveBase) && settings?.[amountKey] != null && currency) {
-        return money(amount, currency);
-    }
-    return money(hasPositiveBase ? convertFallback(baseAmount, baseCurrency, currency) : 0, currency);
-}
-
-function objectList(value) {
-    return Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : [];
-}
-
-function objectValue(value) {
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
-
+const snapshots = new Map();
+const money = (value, currency) => value == null ? `${currency} —` : `${currency} ${Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
 export default function Referral({ user }) {
-    const [data, setData] = useState(null);
-    const [loading, setLoading] = useState(true);
-    const [copied, setCopied] = useState('');
-
-    useEffect(() => {
-        let alive = true;
-        api.get('/api/bago/referral')
-            .then((res) => {
-                if (alive) setData(res.data?.data || null);
-            })
-            .finally(() => {
-                if (alive) setLoading(false);
-            });
-        return () => { alive = false; };
-    }, []);
-
-    const referralCode = data?.code || user?.referralCode || user?.referral_code || '';
-
-    const link = useMemo(() => {
-        const origin = typeof window !== 'undefined' ? window.location.origin : 'https://sendwithbago.com';
-        return referralCode ? `${origin}/signup?ref=${encodeURIComponent(referralCode)}` : '';
-    }, [referralCode]);
-
-    const rewards = objectList(data?.rewards);
-    const settings = objectValue(data?.settings);
-    const currency = settings.referralTotalEarnedCurrency
-        || settings.walletCurrency
-        || rewards.find((r) => r.viewer_currency)?.viewer_currency
-        || user?.walletCurrency
-        || user?.preferredCurrency
-        || 'USD';
-    const totalEarned = settings.referralTotalEarnedAmount ?? rewards.reduce((sum, reward) => {
-        const userId = user?.id || user?._id;
-        return sum + Number(reward.viewer_amount ?? (reward.referrer_id === userId ? reward.referrer_amount : reward.referred_amount) ?? 0);
-    }, 0);
-
-    const copyValue = async (value, label) => {
-        if (!value) return;
-        await navigator.clipboard?.writeText(value);
-        setCopied(label);
-        setTimeout(() => setCopied(''), 1800);
+    const currency = getUserDisplayCurrency(user);
+    const key = `${user?.id || user?._id}:${currency}`;
+    const [record,setRecord] = useState(()=>({key,view:snapshots.get(key)||{}}));
+    const view=record.key===key?record.view:{};
+    const [loading,setLoading] = useState(false);
+    const [error,setError] = useState('');
+    const [notice,setNotice] = useState('');
+    const [revision,setRevision] = useState(0);
+    useEffect(()=>{
+        let alive=true; setRecord({key,view:snapshots.get(key)||{}}); setLoading(true); setError('');
+        const read=path=>api.get(path).then(r=>r.data?.data || r.data);
+        Promise.allSettled([read('/api/bago/referral'),read('/api/bago/v2/rewards/referrals'),read('/api/currency/rates')]).then(results=>{
+            if(!alive)return;
+            const next={...(snapshots.get(key)||{})};
+            ['identity','dashboard','rates'].forEach((name,i)=>{if(results[i].status==='fulfilled')next[name]=results[i].value;});
+            snapshots.set(key,next); setRecord({key,view:next}); setLoading(false);
+            if(results[0].status==='rejected'||results[1].status==='rejected')setError('Some rewards could not be refreshed. Your invite code and programme guide remain available.');
+        });
+        return()=>{alive=false;};
+    },[key,revision]);
+    const code=view.identity?.code || user?.referralCode || user?.referral_code || '';
+    const link=code?`https://sendwithbago.com/signup?ref=${encodeURIComponent(code)}`:'';
+    const table=view.rates?.baseCurrency==='USD'?view.rates.rates:null;
+    const convert=(value,from)=>{
+        if(value==null)return null;
+        if(from===currency)return Number(value);
+        const a=Number(table?.[from]),b=Number(table?.[currency]);
+        return a>0&&b>0?Number(value)*b/a:null;
     };
-
-    if (loading) {
-        return (
-            <div className="min-h-[50vh] flex items-center justify-center text-[#5845D8]">
-                <Loader2 className="animate-spin" size={28} />
-            </div>
-        );
+    const programme=view.dashboard?.program;
+    const guide=[
+        ['Welcome shipping credit',convert(programme?.original?.welcomeCredit ?? 2000,programme?.campaignCurrency || 'NGN'),'Sign up and pass identity verification (KYC). No referral code is needed. This is shipping credit, not withdrawable cash.'],
+        ['Refer a friend',convert(1000,'NGN'),'Your friend must use your link or code, pass KYC, and make a confirmed paid booking or complete a paid delivery trip. Signup or KYC alone does not qualify.'],
+        ['Extra reward for real spending',convert(500,'NGN'),'Earn this after your friend completes a qualifying delivery paid with real money. Credits-only payments, refunds, cancellations and disputed transactions do not qualify.'],
+    ];
+    // Active campaigns are authoritative; historical/custom campaigns can have different milestones.
+    for(const [index,milestone] of [[1,'verified_active_friend'],[2,'first_real_spend']]) {
+        const active=programme?.milestones?.find(m=>m.key===milestone);
+        if(active)guide[index][1]=convert(active.cash,programme.currency);
     }
-
-    const referredUsers = objectList(data?.referredUsers);
-    const welcomeDisplay = rewardMoney(
-        settings,
-        'referralWelcomeBonusAmount',
-        'referralWelcomeBonusCurrency',
-        'referralWelcomeBonusNgn',
-        'NGN',
-        currency,
-        2000,
-    );
-    const shipmentDisplay = rewardMoney(
-        settings,
-        'referralShipmentBonusAmount',
-        'referralShipmentBonusCurrency',
-        'referralShipmentBonusUsd',
-        'USD',
-        currency,
-        2,
-    );
-    const thresholdDisplay = rewardMoney(
-        settings,
-        'referralShipmentThresholdAmount',
-        'referralShipmentThresholdCurrency',
-        'referralShipmentThresholdUsd',
-        'USD',
-        currency,
-        50,
-    );
-
-    return (
-        <div className="space-y-6 animate-in fade-in duration-500">
-            <div className="rounded-[30px] bg-[#5845D8] text-white p-8 overflow-hidden relative">
-                <div className="absolute right-0 top-0 w-72 h-72 bg-[#5845D8]/30 rounded-full blur-3xl translate-x-24 -translate-y-24" />
-                <div className="relative z-10 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-8 items-end">
-                    <div>
-                        <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center mb-5">
-                            <Gift size={24} />
-                        </div>
-                        <p className="text-[10px] uppercase tracking-[0.25em] text-white/45 font-black mb-3">Referral Program</p>
-                        <h2 className="text-3xl md:text-5xl font-black tracking-tight leading-none mb-4">Invite people. Earn real wallet bonuses.</h2>
-                        <p className="text-white/60 font-semibold max-w-2xl">
-                            Both accounts receive the welcome referral bonus once your invite creates an account. A qualifying shipment unlocks the extra shipment bonus.
-                        </p>
-                    </div>
-                    <div className="bg-white/8 border border-white/10 rounded-3xl p-5">
-                        <p className="text-[9px] font-black uppercase tracking-widest text-white/40 mb-2">Total referral earnings</p>
-                        <p className="text-4xl font-black tracking-tight">{money(totalEarned, currency)}</p>
-                        <p className="text-[10px] text-white/45 mt-2 font-bold">Added through real wallet transactions</p>
-                    </div>
-                </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                <div className="lg:col-span-2 bg-white rounded-[28px] border border-gray-100 p-6 shadow-sm">
-                    <div className="flex items-center gap-3 mb-5">
-                        <Share2 size={18} className="text-[#5845D8]" />
-                        <h3 className="font-black text-[#111827] text-lg">Your invite link</h3>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-[180px_1fr] gap-3">
-                        <button
-                            onClick={() => copyValue(referralCode, 'code')}
-                            disabled={!referralCode}
-                            className="bg-[#5845D8]/8 text-[#5845D8] rounded-2xl px-5 py-4 font-black tracking-widest flex items-center justify-between"
-                        >
-                            {referralCode || 'Generating referral code...'}
-                            <Copy size={15} />
-                        </button>
-                        <button
-                            onClick={() => copyValue(link, 'link')}
-                            disabled={!link}
-                            className="bg-gray-50 rounded-2xl px-5 py-4 text-left text-sm font-bold text-[#111827] flex items-center justify-between gap-4 overflow-hidden"
-                        >
-                            <span className="truncate">{link || 'Referral link will appear when your code is ready'}</span>
-                            <Copy size={15} className="text-[#5845D8] shrink-0" />
-                        </button>
-                    </div>
-                    {copied && <p className="text-[10px] text-emerald-600 font-black uppercase tracking-widest mt-3">{copied} copied</p>}
-                </div>
-
-                <div className="bg-white rounded-[28px] border border-gray-100 p-6 shadow-sm">
-                    <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-4">Current reward rules</p>
-                    <div className="space-y-3">
-                        <div className="flex items-center gap-3">
-                            <Wallet size={16} className="text-[#5845D8]" />
-                            <span className="text-sm font-bold text-[#111827]">You and your friend each get {welcomeDisplay} after signup</span>
-                        </div>
-                        <div className="flex items-center gap-3">
-                            <CheckCircle size={16} className="text-emerald-600" />
-                            <span className="text-sm font-bold text-[#111827]">Earn another {shipmentDisplay} when they send an item over {thresholdDisplay}</span>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div className="bg-white rounded-[28px] border border-gray-100 shadow-sm overflow-hidden">
-                <div className="p-6 border-b border-gray-100 flex items-center justify-between">
-                    <div>
-                        <h3 className="font-black text-[#111827] text-lg">Referred users</h3>
-                        <p className="text-gray-400 text-xs font-bold">Track who used your code and their completion stage.</p>
-                    </div>
-                    <div className="flex items-center gap-2 text-[#5845D8] font-black text-sm">
-                        <Users size={17} />
-                        {referredUsers.length}
-                    </div>
-                </div>
-
-                {referredUsers.length === 0 ? (
-                    <div className="p-10 text-center">
-                        <p className="text-gray-400 font-bold">No referred users yet.</p>
-                    </div>
-                ) : (
-                    <div className="divide-y divide-gray-100">
-                        {referredUsers.map((person) => (
-                            <div key={person.id} className="p-5 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4">
-                                <div>
-                                    <p className="font-black text-[#111827]">{[person.first_name, person.last_name].filter(Boolean).join(' ') || person.email}</p>
-                                    <p className="text-xs text-gray-400 font-bold">{person.email}</p>
-                                    <div className="flex flex-wrap gap-2 mt-3">
-                                        <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest ${person.signup_completed ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-400'}`}>
-                                            Account created
-                                        </span>
-                                        <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest ${person.shipment_completed ? 'bg-[#5845D8]/10 text-[#5845D8]' : 'bg-gray-100 text-gray-400'}`}>
-                                            Qualified shipment
-                                        </span>
-                                    </div>
-                                </div>
-                                <div className="md:text-right">
-                                    <p className="text-[9px] uppercase tracking-widest font-black text-gray-400">Earned</p>
-                                    <p className="text-lg font-black text-[#111827]">{money(person.referrer_earned, person.referrer_earned_currency || currency)}</p>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                )}
-            </div>
-        </div>
-    );
+    const totals=view.dashboard?.totals;
+    const copy=async value=>{try{if(!navigator.clipboard?.writeText)throw Error();await navigator.clipboard.writeText(value);setNotice('Copied');}catch{setNotice('Copy the link or code shown above. Clipboard access is unavailable.');}};
+    const share=async()=>{try{if(navigator.share)await navigator.share({title:'Join me on Bago',url:link});else await copy(link);}catch(e){if(e.name!=='AbortError')setNotice('Sharing could not open. Use Copy link.');}};
+    return <div className="space-y-6">
+        <section className="rounded-3xl bg-[#5845D8] p-6 text-white">
+            <Gift className="mb-4"/><h1 className="text-2xl font-bold">Bago Rewards</h1>
+            <p className="mt-3">Available referral cash</p><p className="text-3xl font-bold">{money(convert(totals?.paidCash,totals?.currency),currency)}</p>
+            <p className="mt-2 text-sm">Pending cash: {money(convert(totals?.pendingCash,totals?.currency),currency)}</p>
+            <div className="mt-5 flex items-center justify-between rounded-xl bg-white/10 p-3"><span>{code||'Invite code unavailable'}</span><button aria-label="Copy referral code" disabled={!code} onClick={()=>copy(code)}><Copy size={18}/></button></div>
+            <div className="mt-3 flex items-center gap-3 rounded-xl bg-white/10 p-3"><span className="min-w-0 flex-1 break-all text-sm">{link||'Your invite link will appear here.'}</span><button aria-label="Copy referral link" disabled={!link} onClick={()=>copy(link)}><Copy size={18}/></button></div>
+        </section>
+        <section className="rounded-3xl border bg-white p-6">
+            <h2 className="text-xl font-bold">How Bago Rewards work</h2>
+            <p className="mt-2 text-sm text-gray-500">Amounts shown in {currency}, using available exchange rates. {view.rates?.timestamp ? `Rate recorded ${new Date(view.rates.timestamp).toLocaleDateString()}.` : ''}</p>
+            {guide.map(([title,amount,description],i)=><div key={title} className="mt-6"><h3 className="font-bold">{i+1}. {title}</h3><p className="my-2 text-2xl font-bold text-[#5845D8]">{money(amount,currency)}</p><p className="text-sm leading-relaxed text-gray-600">{description}</p></div>)}
+            <p className="mt-6 text-sm text-gray-600">Shipping credits cover eligible Bago service fees, subject to campaign limits and expiry. They cannot be withdrawn or transferred. Referral cash becomes withdrawable only after verification, checks and the holding period. Escrow and pending rewards are unavailable for withdrawal.</p>
+            {view.dashboard?.enabled!==true&&<p className="mt-3 text-sm text-amber-700">This is the programme guide. No active reward campaign has been confirmed for your account; these amounts are not a credited balance.</p>}
+        </section>
+        <button disabled={!link} onClick={share} className="flex items-center gap-2 rounded-xl border p-3 font-bold text-[#5845D8]"><Share2 size={18}/>Share referral link</button>
+        {notice&&<p role="status">{notice}</p>}
+        {loading&&<p role="status" className="text-sm text-gray-500">Updating earnings…</p>}
+        {error&&<p role="alert" className="text-sm text-amber-700">{error} <button onClick={()=>setRevision(v=>v+1)} className="underline">Retry</button></p>}
+        <section><h2 className="text-lg font-bold">Referred users</h2>{!view.dashboard?.people?.length?<p className="mt-2 text-gray-500">No referred users to show.</p>:view.dashboard.people.map(p=><div key={p.id} className="mt-3 rounded-xl border p-4"><p className="font-semibold">{p.name}</p><p>{money(convert(p.cashEarned,totals?.currency),currency)} earned</p>{p.milestones?.map(m=><p key={m.key} className="text-sm text-gray-500">{m.label}: {m.status}</p>)}</div>)}</section>
+    </div>;
 }

@@ -1,10 +1,14 @@
+import JourneyMap from '../components/JourneyMap';
+import { setPendingTripRedirect } from '../utils/pendingTrip';
 import React, { useState, useEffect } from 'react';
 import PhoneInput from 'react-phone-input-2';
 import 'react-phone-input-2/lib/style.css';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { getUserPaymentCurrency } from '../utils/userCurrency';
+import { getUserAccountCurrency } from '../utils/userCurrency';
+import { buildShipmentPackage, validateShipmentPackage } from '../utils/shipmentPackage';
+import { customerError } from '../utils/customerErrors';
 import {
     Package,
     ChevronLeft,
@@ -27,6 +31,7 @@ import {
     MapPin,
 } from 'lucide-react';
 import api from '../api';
+import AppTopBar from '../components/AppTopBar';
 import { countries, locations } from '../utils/countries';
 
 const ITEM_CATEGORIES = [
@@ -59,25 +64,7 @@ const readPreviewNumber = (preview, key) => {
     return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const checkoutErrorMessage = (error, fallback = 'Checkout price could not be calculated. Please try again.') => {
-    const d = error?.response?.data;
-    const raw = d?.message || d?.error || (Array.isArray(d?.errors) ? d.errors[0]?.message || d.errors[0] : null) || error?.message || fallback;
-    const value = String(raw || '').toLowerCase();
-    if (
-        d?.code === 'EXCHANGE_RATE_EXPIRED' ||
-        d?.code === 'EXCHANGE_RATE_MISSING' ||
-        value.includes('exchange rates are stale') ||
-        value.includes('exchange rates are not available') ||
-        value.includes('exchange rate refresh failed') ||
-        value.includes('exchange rate missing')
-    ) {
-        return 'Pricing is temporarily unavailable while exchange rates refresh. Please try again in a few minutes.';
-    }
-    if (error?.response?.status === 413) {
-        return 'The item image is too large. Please upload a smaller photo.';
-    }
-    return raw;
-};
+const checkoutErrorMessage = (error, fallback = 'Checkout price could not be calculated. Please try again.') => customerError(error, fallback);
 
 const getCountryFromCity = (cityName) => {
     if (!cityName) return '';
@@ -139,38 +126,33 @@ const TravelMeanIcon = ({ means }) => {
 };
 
 const Navbar = () => {
-    const navigate = useNavigate();
     const { t } = useLanguage();
-    return (
-        <nav className="w-full bg-white/95 backdrop-blur border-b border-gray-100 py-3 px-4 md:px-8 flex justify-between items-center z-50 sticky top-0">
-            <button
-                onClick={() => navigate(-1)}
-                className="flex items-center gap-1.5 text-[#012126] hover:text-[#5845D8] transition-colors"
-            >
-                <ChevronLeft size={20} />
-                <span className="font-bold text-xs hidden sm:block">{t('back')}</span>
-            </button>
-            <Link to="/" className="flex items-center">
-                <img src="/bago_logo.png" alt="Bago" className="h-7 w-auto" />
-            </Link>
-            <div className="w-16" />
-        </nav>
-    );
+    return <AppTopBar backLabel={t('back') || 'Back'} />;
 };
 
 export default function SendPackage() {
-    const { user, isAuthenticated } = useAuth();
+    const { user, isAuthenticated, loading: authLoading } = useAuth();
     const { t } = useLanguage();
     const navigate = useNavigate();
     const location = useLocation();
 
-    const selectedTrip = location.state?.trip;
+    const [loadedTrip, setLoadedTrip] = useState(null);
+    const selectedTrip = loadedTrip || location.state?.trip;
+    const linkedTripId = new URLSearchParams(location.search).get('trip');
+    useEffect(() => {
+        if (!linkedTripId) return;
+        let alive=true;
+        api.get(`/api/trips/public/${encodeURIComponent(linkedTripId)}`).then(res=>{if(alive && res.data?.success)setLoadedTrip(res.data.trip);}).catch(()=>{if(alive)setError('This trip could not be loaded. Open its shared link again or choose another trip.');});
+        return()=>{alive=false;};
+    },[linkedTripId]);
     const initialWeight = location.state?.weight || '1';
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
-    const [currency, setCurrency] = useState(() => getUserPaymentCurrency(user));
+    const [fieldErrors, setFieldErrors] = useState({});
+    const [currency, setCurrency] = useState(() => getUserAccountCurrency(user));
     const [kycStatus, setKycStatus] = useState(user?.kycStatus || 'not_started');
+    const [phoneVerified, setPhoneVerified] = useState(user?.phoneVerified === true);
     const [checkoutPreview, setCheckoutPreview] = useState(null);
     const [previewLoading, setPreviewLoading] = useState(false);
     const [previewError, setPreviewError] = useState('');
@@ -178,6 +160,8 @@ export default function SendPackage() {
     const [termsAccepted, setTermsAccepted] = useState([false, false, false]);
 
     const [formData, setFormData] = useState({
+        contents: '',
+        declaration: {},
         packageValue: '',
         packageWeight: initialWeight,
         fromCity: '', fromCountry: '', toCity: '', toCountry: '',
@@ -214,20 +198,23 @@ export default function SendPackage() {
     }, [selectedTrip]);
 
     useEffect(() => {
+        if (authLoading) return;
         if (!isAuthenticated) { navigate('/login'); return; }
-        if (!selectedTrip) { navigate('/search', { replace: true }); return; }
+        if (!selectedTrip) { if (!linkedTripId) navigate('/search', { replace: true }); return; }
         checkVerificationStatus();
-    }, [isAuthenticated, navigate]);
+    }, [authLoading, isAuthenticated, navigate, selectedTrip, linkedTripId]);
 
     useEffect(() => { if (user?.preferredCurrency) setCurrency(user.preferredCurrency); }, [user?.preferredCurrency]);
 
     useEffect(() => {
-        if (selectedTrip) {
+        if (selectedTrip && !authLoading && isAuthenticated) {
             const timer = setTimeout(() => { fetchPricing(); }, 350);
             return () => clearTimeout(timer);
         }
     }, [
         selectedTrip,
+        authLoading,
+        isAuthenticated,
         formData.packageWeight,
         formData.packageValue,
         formData.insuranceProtection,
@@ -237,7 +224,7 @@ export default function SendPackage() {
     const fetchPricing = async ({ silent = false } = {}) => {
         const weight = parseFloat(formData.packageWeight);
         const declaredValue = parseFloat(formData.packageValue) || 0;
-        const senderCurrency = getUserPaymentCurrency(user, currency);
+        const senderCurrency = getUserAccountCurrency(user, currency);
         const tripId = tripIdFrom(selectedTrip);
         if (!tripId || !Number.isFinite(weight) || weight <= 0) {
             setCheckoutPreview(null);
@@ -280,9 +267,11 @@ export default function SendPackage() {
             const res = await api.get('/api/bago/kyc/status');
             if (res.data.success) {
                 setKycStatus(res.data.kycStatus || user?.kycStatus || 'not_started');
+                setPhoneVerified(res.data.phoneVerified === true || user?.phoneVerified === true);
             }
         } catch (_) {
             setKycStatus(user?.kycStatus || 'not_started');
+            setPhoneVerified(user?.phoneVerified === true);
         }
     };
 
@@ -322,25 +311,34 @@ export default function SendPackage() {
     const handleSubmit = async (e) => {
         e.preventDefault();
         setError('');
+        setFieldErrors({});
         setLoading(true);
 
         if (kycStatus !== 'approved' && user?.kycStatus !== 'approved') {
             setLoading(false);
+            if (selectedTrip) setPendingTripRedirect(selectedTrip);
             navigate('/verify', { state: { message: 'Please verify your identity to send a package.', from: '/send-package' } });
             return;
         }
-        if (!formData.packageImage) { setError('Please upload an image of the item.'); setLoading(false); return; }
-        if (!formData.packageValue || parseFloat(formData.packageValue) <= 0) { setError('Please enter the item value.'); setLoading(false); return; }
-        if (parseFloat(formData.packageWeight) <= 0 || parseFloat(formData.packageWeight) > 50) { setError('Package weight must be between 0.1 and 50 kg.'); setLoading(false); return; }
-        if (!formData.receiverName.trim() || !formData.receiverPhone.trim() || !formData.deliveryAddress.trim()) { setError('Please fill in all receiver details.'); setLoading(false); return; }
-        if (!termsAccepted.every(Boolean)) { setError('You must confirm all shipping agreement items.'); setLoading(false); return; }
-        if (!formData.fromCountry?.trim() || !formData.toCountry?.trim() || !formData.fromCity?.trim() || !formData.toCity?.trim()) { setError('Missing location data. Please go back and select a trip.'); setLoading(false); return; }
+        if (!phoneVerified && user?.phoneVerified !== true) {
+            setLoading(false);
+            navigate('/dashboard?tab=settings', { state: { message: 'Please verify your phone number to send a package.' } });
+            return;
+        }
+        const validation = validateShipmentPackage(formData, termsAccepted);
+        if (Object.keys(validation).length) {
+            setFieldErrors(validation);
+            setError('Please check the shipment details listed above before continuing.');
+            setLoading(false);
+            requestAnimationFrame(() => document.getElementById('shipment-validation')?.focus());
+            return;
+        }
 
         try {
-            // The agreement sits on the same page as a live, debounced quote.
-            // Reuse that quote instead of making the user wait for the identical
-            // pricing request a second time when they press the checkout button.
-            const preview = checkoutPreview || await fetchPricing({ silent: true });
+            // Refresh before submission so a stale preview cannot create a
+            // package and then fail with a different price at payment.
+            const displayedTotal = checkoutPreview ? readPreviewNumber(checkoutPreview, 'totalAmount') : null;
+            const preview = await fetchPricing({ silent: true });
             if (!preview) {
                 setError(previewError || 'Checkout price could not be calculated. Please try again.');
                 setLoading(false);
@@ -349,6 +347,11 @@ export default function SendPackage() {
             const checkoutCurrency = (preview.senderCurrency || preview.senderPaymentCurrency || currency || 'USD').toUpperCase();
             const checkoutTotal = readPreviewNumber(preview, 'totalAmount');
             const checkoutInsurance = readPreviewNumber(preview, 'insuranceAmount');
+            if (displayedTotal !== null && Math.abs(displayedTotal - checkoutTotal) > 0.011) {
+                setError('The shipment price changed. Review the updated total, then continue.');
+                setLoading(false);
+                return;
+            }
             if (checkoutTotal <= 0) {
                 setError('Checkout price could not be calculated. Please try again.');
                 setLoading(false);
@@ -357,37 +360,18 @@ export default function SendPackage() {
 
             let packageId = '';
             try {
-                const pkgRes = await api.post('/api/bago/createPackage', {
-                    from_city: formData.fromCity.trim(), from_country: formData.fromCountry.trim(),
-                    to_city: formData.toCity.trim(), to_country: formData.toCountry.trim(),
-                    package_details: {
-                        package_name: formData.category,
-                        package_description: formData.specialInstructions.trim() || formData.category,
-                        package_weight: parseFloat(formData.packageWeight) || 1,
-                        package_value: formData.packageValue || 0,
-                        package_image: formData.packageImage,
-                        category: formData.category,
-                    },
-                    recipient_details: {
-                        receiver_name: formData.receiverName.trim(),
-                        receiver_phone: formData.receiverPhone.trim(),
-                        receiver_phone_country_code: receiverPhoneCountry.toUpperCase(),
-                        receiver_email: '',
-                    },
-                    deliveryAddress: formData.deliveryAddress.trim(),
-                    specialInstructions: formData.specialInstructions.trim(),
-                });
-                if (![200, 201].includes(pkgRes.status) || !pkgRes.data?.package?._id) throw new Error(pkgRes.data?.message || 'Package could not be created.');
-                packageId = pkgRes.data.package._id;
+                const payload = buildShipmentPackage(formData, termsAccepted, receiverPhoneCountry);
+                const pkgRes = await api.post('/api/bago/createPackage', payload);
+                if (![200, 201].includes(pkgRes.status) || !(pkgRes.data?.package?._id || pkgRes.data?.package?.id)) throw new Error(pkgRes.data?.message || 'Package could not be created.');
+                packageId = pkgRes.data.package._id || pkgRes.data.package.id;
             } catch (err) {
                 showPaymentError(setError, 'We could not create this shipment request. Please check the details and try again.', err);
                 setLoading(false);
                 return;
             }
 
-            // Flutterwave is the sole active payment provider — every currency now
-            // routes through the same hosted-checkout page instead of branching
-            // African currencies into an inline Paystack new-tab flow.
+            // Checkout selects the same payment provider as the mobile app.
+            // The user’s saved payment currency determines the provider.
             const params = new URLSearchParams({
                 packageId,
                 tripId: tripIdFrom(selectedTrip),
@@ -421,7 +405,7 @@ export default function SendPackage() {
         ?? '–';
 
     // Shared field style
-    const field = 'w-full px-4 py-3 rounded-[14px] border border-gray-100 focus:border-[#5845D8]/30 outline-none text-sm font-bold bg-[#F5F4FC] hover:bg-white focus:bg-white focus:shadow-sm transition-all text-[#012126]';
+    const field = 'w-full px-4 py-3 rounded-[14px] border border-[#ECEBF3] focus:border-[#5845D8]/30 outline-none text-sm font-bold bg-[#F5F4FC] hover:bg-white focus:bg-white focus:shadow-sm transition-all text-[#171B22]';
 
     return (
         <div className="min-h-screen bg-[#F5F4FC]">
@@ -431,10 +415,11 @@ export default function SendPackage() {
 
                 {/* Page title — visible on desktop */}
                 <div className="hidden lg:flex items-center gap-3 mb-8">
-                    <h1 className="text-2xl font-black text-[#012126] tracking-tight">Request Shipment</h1>
-                    <span className="text-[10px] font-black text-[#5845D8] bg-[#5845D8]/8 px-3 py-1 rounded-full uppercase tracking-widest">Secure Checkout</span>
+                    <h1 className="text-2xl font-extrabold text-[#171B22] tracking-[-0.03em]">Request Shipment</h1>
+                    <span className="text-[13px] font-semibold text-[#5845D8] bg-[#5845D8]/8 px-3 py-1 rounded-full ">Secure Checkout</span>
                 </div>
 
+                {selectedTrip && <div className="mb-5 overflow-hidden rounded-3xl border"><JourneyMap fromCity={formData.fromCity || selectedTrip.fromLocation} fromCountry={formData.fromCountry || selectedTrip.fromCountry} toCity={formData.toCity || selectedTrip.toLocation} toCountry={formData.toCountry || selectedTrip.toCountry} travelMeans={selectedTrip.travelMeans} /></div>}
                 {/* ── Traveler Hero Card (full-width) ── */}
                 {selectedTrip && (
                     <div
@@ -445,20 +430,20 @@ export default function SendPackage() {
                         <div className="absolute bottom-0 left-0 w-28 h-28 bg-white/5 rounded-full -ml-10 -mb-10 pointer-events-none" />
 
                         <div className="flex items-center gap-4 relative">
-                            <div className="w-16 h-16 md:w-20 md:h-20 rounded-full bg-white/20 border-2 border-white/30 flex items-center justify-center text-2xl font-black overflow-hidden shrink-0">
+                            <div className="w-16 h-16 md:w-20 md:h-20 rounded-full bg-white/20 border-2 border-white/30 flex items-center justify-center text-2xl font-extrabold overflow-hidden shrink-0">
                                 {travelerImage
                                     ? <img src={travelerImage} alt={travelerName} className="w-full h-full object-cover" />
                                     : travelerName.charAt(0).toUpperCase()}
                             </div>
                             <div className="flex-1 min-w-0">
-                                <p className="font-black text-xl leading-tight truncate">{travelerName}</p>
+                                <p className="font-extrabold text-xl leading-tight truncate">{travelerName}</p>
                                 <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                                     <span className="flex items-center gap-1">
                                         <Star size={12} className="fill-yellow-300 text-yellow-300" />
                                         <span className="text-xs font-bold text-white/90">{travelerRating}</span>
                                     </span>
                                     <span className="text-white/30">•</span>
-                                    <span className="inline-flex items-center gap-1 bg-white/15 rounded-full px-2.5 py-1 text-[10px] font-bold">
+                                    <span className="inline-flex items-center gap-1 bg-white/15 rounded-full px-2.5 py-1 text-[13px] font-bold">
                                         <TravelMeanIcon means={travelMeans} /> {travelMeans}
                                     </span>
                                 </div>
@@ -467,12 +452,12 @@ export default function SendPackage() {
 
                         <div className="flex gap-3 mt-4 relative">
                             <div className="flex-1 bg-white/15 rounded-[14px] px-3 py-3 text-center">
-                                <p className="text-[9px] font-bold text-white/55 uppercase tracking-wide mb-0.5">Available</p>
-                                <p className="text-sm font-black">{availableKg} kg</p>
+                                <p className="text-xs font-bold text-white/55 tracking-wide mb-0.5">Available</p>
+                                <p className="text-sm font-semibold">{availableKg} kg</p>
                             </div>
                             <div className="flex-1 bg-white/15 rounded-[14px] px-3 py-3 text-center">
-                                <p className="text-[9px] font-bold text-white/55 uppercase tracking-wide mb-0.5">Price / kg</p>
-                                <p className="text-sm font-black">
+                                <p className="text-xs font-bold text-white/55 tracking-wide mb-0.5">Price / kg</p>
+                                <p className="text-sm font-semibold">
                                     {previewLoading
                                         ? 'Calculating…'
                                         : senderPricePerKg !== null
@@ -482,8 +467,8 @@ export default function SendPackage() {
                             </div>
                             {selectedTrip.departureDate && (
                                 <div className="flex-1 bg-white/15 rounded-[14px] px-3 py-3 text-center">
-                                    <p className="text-[9px] font-bold text-white/55 uppercase tracking-wide mb-0.5">Departs</p>
-                                    <p className="text-sm font-black">
+                                    <p className="text-xs font-bold text-white/55 tracking-wide mb-0.5">Departs</p>
+                                    <p className="text-sm font-semibold">
                                         {new Date(selectedTrip.departureDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
                                     </p>
                                 </div>
@@ -494,12 +479,12 @@ export default function SendPackage() {
 
                 {/* ── Route Card (full-width) ── */}
                 {selectedTrip && (
-                    <div className="bg-white rounded-[20px] px-5 py-4 mb-5 border border-gray-100 shadow-sm">
+                    <div className="bg-white rounded-[20px] px-5 py-4 mb-5 border border-[#ECEBF3] shadow-sm">
                         <div className="flex items-center gap-4">
                             <MapPin size={15} className="text-[#5845D8] shrink-0" />
                             <div className="flex-1 min-w-0">
-                                <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest">From</p>
-                                <p className="text-sm font-black text-[#012126] truncate">
+                                <p className="text-xs font-semibold text-[#6B7280] ">From</p>
+                                <p className="text-sm font-semibold text-[#171B22] truncate">
                                     {formData.fromCity || '–'}{formData.fromCountry ? `, ${formData.fromCountry}` : ''}
                                 </p>
                             </div>
@@ -507,8 +492,8 @@ export default function SendPackage() {
                                 <ArrowRight size={14} className="text-[#5845D8]" />
                             </div>
                             <div className="flex-1 min-w-0 text-right">
-                                <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest">To</p>
-                                <p className="text-sm font-black text-[#012126] truncate">
+                                <p className="text-xs font-semibold text-[#6B7280] ">To</p>
+                                <p className="text-sm font-semibold text-[#171B22] truncate">
                                     {formData.toCity || '–'}{formData.toCountry ? `, ${formData.toCountry}` : ''}
                                 </p>
                             </div>
@@ -516,7 +501,7 @@ export default function SendPackage() {
                         <button
                             type="button"
                             onClick={() => navigate(-1)}
-                            className="mt-3 text-[10px] font-bold text-[#5845D8] hover:opacity-70 transition-opacity underline underline-offset-2"
+                            className="mt-3 text-[13px] font-bold text-[#5845D8] hover:opacity-70 transition-opacity underline underline-offset-2"
                         >
                             Change route
                         </button>
@@ -524,28 +509,32 @@ export default function SendPackage() {
                 )}
 
                 {/* ── Main grid: form (left) + summary sidebar (right on desktop) ── */}
-                <form onSubmit={handleSubmit}>
+                <form onSubmit={handleSubmit} noValidate>
+                    {Object.keys(fieldErrors).length > 0 && <div id="shipment-validation" role="alert" tabIndex={-1} className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700 focus:outline-none">
+                        <p className="font-bold">Please check these shipment details:</p>
+                        <ul className="mt-2 list-disc space-y-1 pl-5">{Object.entries(fieldErrors).map(([field, message]) => <li key={field}>{message}</li>)}</ul>
+                    </div>}
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 lg:gap-7 items-start">
 
                         {/* ── LEFT: form sections ── */}
                         <div className="lg:col-span-2 space-y-4">
 
                             {/* Shipment Details */}
-                            <div className="bg-white rounded-[20px] p-5 md:p-6 border border-gray-100 shadow-sm">
+                            <div className="bg-white rounded-[20px] p-5 md:p-6 border border-[#ECEBF3] shadow-sm">
                                 <div className="flex items-center gap-2.5 mb-5">
                                     <div className="w-8 h-8 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center">
                                         <Package size={17} />
                                     </div>
-                                    <h2 className="text-sm font-black text-[#012126]">Shipment Details</h2>
+                                    <h2 className="text-sm font-semibold text-[#171B22]">Shipment Details</h2>
                                 </div>
 
                                 {/* Weight + Value */}
                                 <div className="grid grid-cols-2 gap-3 mb-5">
                                     <div>
-                                        <label className="block text-xs font-black text-[#012126] mb-1.5 ml-0.5">Weight (kg)</label>
+                                        <label htmlFor="shipment-packageWeight" className="block text-xs font-semibold text-[#171B22] mb-1.5 ml-0.5">Weight (kg)</label>
                                         <input
                                             required type="number"
-                                            name="packageWeight"
+                                            id="shipment-packageWeight" name="packageWeight" aria-invalid={Boolean(fieldErrors.packageWeight)}
                                             min="0.1" max="50" step="0.1"
                                             placeholder="e.g. 2.5"
                                             className={field}
@@ -554,10 +543,10 @@ export default function SendPackage() {
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-black text-[#012126] mb-1.5 ml-0.5">Item Value ({currency})</label>
+                                        <label htmlFor="shipment-packageValue" className="block text-xs font-semibold text-[#171B22] mb-1.5 ml-0.5">Item Value ({currency})</label>
                                         <input
                                             required type="number"
-                                            name="packageValue"
+                                            id="shipment-packageValue" name="packageValue" aria-invalid={Boolean(fieldErrors.packageValue)}
                                             placeholder="Estimated value"
                                             min="1"
                                             className={field}
@@ -569,7 +558,7 @@ export default function SendPackage() {
 
                                 {/* Category grid */}
                                 <div className="mb-5">
-                                    <label className="block text-xs font-black text-[#012126] mb-2.5 ml-0.5">Category</label>
+                                    <label className="block text-xs font-semibold text-[#171B22] mb-2.5 ml-0.5">Category</label>
                                     <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 xl:grid-cols-6 gap-2">
                                         {ITEM_CATEGORIES.map(({ value, label, icon: Icon }) => {
                                             const sel = formData.category === value;
@@ -584,16 +573,43 @@ export default function SendPackage() {
                                                     }`}
                                                 >
                                                     <Icon size={18} strokeWidth={2} />
-                                                    <span className="text-[10px] font-black">{label}</span>
+                                                    <span className="text-[13px] font-semibold">{label}</span>
                                                 </button>
                                             );
                                         })}
                                     </div>
                                 </div>
 
+                                <div className="mb-5">
+                                    <label htmlFor="shipment-contents" className="mb-2 block text-xs font-semibold text-[#171B22]">Package contents <span className="text-red-600">*</span></label>
+                                    <textarea id="shipment-contents" name="contents" required rows={4}
+                                        value={formData.contents} onChange={handleChange}
+                                        aria-invalid={Boolean(fieldErrors.contents)} aria-describedby="shipment-contents-help shipment-contents-error"
+                                        placeholder={'2 cotton shirts\n1 pair of shoes'} className={field} />
+                                    <p id="shipment-contents-help" className="mt-1 text-xs text-gray-500">List every item and its quantity, one per line. A category alone is not enough.</p>
+                                    {fieldErrors.contents && <p id="shipment-contents-error" className="mt-1 text-xs text-red-600">{fieldErrors.contents}</p>}
+                                </div>
+                                <fieldset className="mb-5">
+                                    <legend className="mb-2 text-xs font-semibold">Item and packaging details — select all that apply</legend>
+                                    <div className="grid gap-3 sm:grid-cols-2">
+                                        {[
+                                            ['factorySealed', 'Factory-sealed packaging'], ['personalSealed', 'Personally sealed packaging'],
+                                            ['wrapped', 'Wrapped items'], ['hasBatteries', 'Contains batteries'],
+                                            ['hasLiquids', 'Contains liquids'], ['fragile', 'Fragile items'],
+                                            ['hasPrescriptionMedicine', 'Contains prescription medicine'],
+                                            ['receiptProvided', 'Receipt included with item'], ['productLabelProvided', 'Product label included'],
+                                            ['barcodeProvided', 'Barcode included'],
+                                        ].map(([key, label]) => <label key={key} className="flex items-start gap-2 text-xs text-gray-600">
+                                            <input type="checkbox" checked={formData.declaration[key] === true}
+                                                onChange={event => setFormData(previous => ({ ...previous, declaration: { ...previous.declaration, [key]: event.target.checked } }))} />
+                                            <span>{label}</span>
+                                        </label>)}
+                                    </div>
+                                </fieldset>
+
                                 {/* Image picker */}
                                 <div>
-                                    <label className="block text-xs font-black text-[#012126] mb-2.5 ml-0.5">Item Photo</label>
+                                    <label className="block text-xs font-semibold text-[#171B22] mb-2.5 ml-0.5">Item Photo</label>
                                     <div
                                         onClick={() => document.getElementById('item-image').click()}
                                         className={`w-full h-44 md:h-52 border-2 border-dashed rounded-[18px] flex flex-col items-center justify-center cursor-pointer transition-all ${
@@ -606,11 +622,11 @@ export default function SendPackage() {
                                             <img src={formData.imagePreview} alt="Preview" className="w-full h-full object-cover rounded-[16px]" />
                                         ) : (
                                             <>
-                                                <div className="w-12 h-12 bg-white rounded-full shadow-sm flex items-center justify-center text-gray-300 mb-2">
+                                                <div className="w-12 h-12 bg-white rounded-full shadow-sm flex items-center justify-center text-[#9CA3AF] mb-2">
                                                     <Package size={22} />
                                                 </div>
-                                                <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Tap to add photo</p>
-                                                <p className="text-[9px] text-gray-300 font-medium mt-1 px-8 text-center">A clear photo helps the traveler confirm your item</p>
+                                                <p className="text-[13px] font-semibold text-[#6B7280] ">Tap to add photo</p>
+                                                <p className="text-xs text-[#9CA3AF] font-medium mt-1 px-8 text-center">A clear photo helps the traveler confirm your item</p>
                                             </>
                                         )}
                                         <input id="item-image" type="file" accept="image/*" className="hidden" onChange={handleImageChange} />
@@ -619,7 +635,7 @@ export default function SendPackage() {
                                         <button
                                             type="button"
                                             onClick={() => setFormData(prev => ({ ...prev, packageImage: null, imagePreview: null }))}
-                                            className="mt-2 text-[10px] font-bold text-red-400 hover:text-red-600 transition-colors ml-1"
+                                            className="mt-2 text-[13px] font-bold text-red-400 hover:text-red-600 transition-colors ml-1"
                                         >
                                             Remove photo
                                         </button>
@@ -628,20 +644,20 @@ export default function SendPackage() {
                             </div>
 
                             {/* Receiver Details */}
-                            <div className="bg-white rounded-[20px] p-5 md:p-6 border border-gray-100 shadow-sm">
+                            <div className="bg-white rounded-[20px] p-5 md:p-6 border border-[#ECEBF3] shadow-sm">
                                 <div className="flex items-center gap-2.5 mb-5">
                                     <div className="w-8 h-8 bg-green-50 text-green-600 rounded-xl flex items-center justify-center">
                                         <User size={17} />
                                     </div>
-                                    <h2 className="text-sm font-black text-[#012126]">Receiver Details</h2>
+                                    <h2 className="text-sm font-semibold text-[#171B22]">Receiver Details</h2>
                                 </div>
 
                                 <div className="space-y-4">
                                     <div>
-                                        <label className="block text-xs font-black text-[#012126] mb-1.5 ml-0.5">Full Name</label>
+                                        <label htmlFor="shipment-receiverName" className="block text-xs font-semibold text-[#171B22] mb-1.5 ml-0.5">Full Name</label>
                                         <input
                                             required type="text"
-                                            name="receiverName"
+                                            id="shipment-receiverName" name="receiverName" aria-invalid={Boolean(fieldErrors.receiverName)}
                                             placeholder="Receiver's full name"
                                             className={field}
                                             value={formData.receiverName}
@@ -650,26 +666,26 @@ export default function SendPackage() {
                                     </div>
 
                                     <div>
-                                        <label className="block text-xs font-black text-[#012126] mb-1.5 ml-0.5">Phone Number</label>
+                                        <label htmlFor="shipment-receiverPhone" className="block text-xs font-semibold text-[#171B22] mb-1.5 ml-0.5">Phone Number</label>
                                         <PhoneInput
                                             country={receiverPhoneCountry}
                                             value={formData.receiverPhone}
                                             onChange={handleReceiverPhoneChange}
                                             enableSearch disableSearchIcon
-                                            inputProps={{ name: 'receiverPhone', required: true }}
+                                            inputProps={{ id: 'shipment-receiverPhone', name: 'receiverPhone', required: true, 'aria-invalid': Boolean(fieldErrors.receiverPhone) }}
                                             containerClass="!w-full"
-                                            inputClass="!w-full !h-[50px] !pl-[68px] !pr-4 !rounded-[14px] !border !border-gray-100 !bg-[#F5F4FC] focus:!bg-white focus:!border-[#5845D8]/30 !outline-none !text-sm !font-bold !text-[#012126]"
-                                            buttonClass="!h-[50px] !w-[60px] !rounded-l-[14px] !border !border-gray-100 !border-r-0 !bg-white/70 hover:!bg-white"
-                                            dropdownClass="!rounded-2xl !border-gray-100 !shadow-xl !text-sm"
-                                            searchClass="!mx-3 !my-2 !w-[calc(100%-24px)] !rounded-xl !border-gray-100 !py-2"
+                                            inputClass="!w-full !h-[50px] !pl-[68px] !pr-4 !rounded-[14px] !border !border-[#ECEBF3] !bg-[#F5F4FC] focus:!bg-white focus:!border-[#5845D8]/30 !outline-none !text-sm !font-bold !text-[#171B22]"
+                                            buttonClass="!h-[50px] !w-[60px] !rounded-l-[14px] !border !border-[#ECEBF3] !border-r-0 !bg-white/70 hover:!bg-white"
+                                            dropdownClass="!rounded-2xl !border-[#ECEBF3] !shadow-xl !text-sm"
+                                            searchClass="!mx-3 !my-2 !w-[calc(100%-24px)] !rounded-xl !border-[#ECEBF3] !py-2"
                                         />
                                     </div>
 
                                     <div>
-                                        <label className="block text-xs font-black text-[#012126] mb-1.5 ml-0.5">Delivery Address</label>
+                                        <label htmlFor="shipment-deliveryAddress" className="block text-xs font-semibold text-[#171B22] mb-1.5 ml-0.5">Delivery Address</label>
                                         <textarea
                                             required
-                                            name="deliveryAddress"
+                                            id="shipment-deliveryAddress" name="deliveryAddress" aria-invalid={Boolean(fieldErrors.deliveryAddress)}
                                             placeholder="Full drop-off address"
                                             rows="2"
                                             className={`${field} resize-none`}
@@ -679,8 +695,8 @@ export default function SendPackage() {
                                     </div>
 
                                     <div>
-                                        <label className="block text-xs font-black text-[#012126] mb-1.5 ml-0.5">
-                                            Note to Traveler <span className="text-gray-400 font-medium">(optional)</span>
+                                        <label className="block text-xs font-semibold text-[#171B22] mb-1.5 ml-0.5">
+                                            Note to Traveler <span className="text-[#6B7280] font-medium">(optional)</span>
                                         </label>
                                         <textarea
                                             name="specialInstructions"
@@ -709,13 +725,13 @@ export default function SendPackage() {
                                         <Shield size={18} />
                                     </div>
                                     <div className="flex-1">
-                                        <p className="text-sm font-black text-[#012126]">Item Protection</p>
+                                        <p className="text-sm font-semibold text-[#171B22]">Item Protection</p>
                                         {formData.insuranceProtection && insuranceCost > 0 ? (
                                             <p className="text-xs text-[#5845D8] font-bold mt-0.5">
                                                 +{previewCurrency} {insuranceCost.toFixed(2)} fixed protection
                                             </p>
                                         ) : (
-                                            <p className="text-xs text-gray-400 font-medium mt-0.5">Protect your item against loss or damage</p>
+                                            <p className="text-xs text-[#6B7280] font-medium mt-0.5">Protect your item against loss or damage</p>
                                         )}
                                     </div>
                                     <div className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${formData.insuranceProtection ? 'bg-[#5845D8]' : 'bg-gray-200'}`}>
@@ -725,20 +741,19 @@ export default function SendPackage() {
                             </button>
 
                             {/* Terms — visible only on mobile (below form, before sidebar) */}
-                            <div className="lg:hidden bg-white rounded-[20px] p-5 border border-gray-100 shadow-sm space-y-2.5">
-                                <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">Shipping Agreement</p>
+                            <div className="lg:hidden bg-white rounded-[20px] p-5 border border-[#ECEBF3] shadow-sm space-y-2.5">
+                                <p className="text-xs font-semibold text-[#6B7280] mb-1">Shipping Agreement</p>
                                 {['My shipment does not contain any prohibited or restricted items.',
-                                  'I understand the traveler may inspect the contents for safety.',
+                                  'I agree that the traveller may inspect my package contents before collection.',
                                   "I agree to follow Bago's guidelines and take responsibility for my shipment.",
                                 ].map((label, i) => (
-                                    <div key={i} className="flex items-start gap-3 cursor-pointer group" onClick={() => setTermsAccepted(prev => { const n = [...prev]; n[i] = !n[i]; return n; })}>
-                                        <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 transition-all ${
-                                            termsAccepted[i] ? 'bg-[#5845D8] text-white' : 'bg-gray-100 text-transparent border border-gray-200 group-hover:bg-gray-200'
-                                        }`}>
-                                            <Check size={11} />
-                                        </div>
-                                        <p className="text-xs font-medium text-gray-500 leading-relaxed group-hover:text-[#012126] transition-colors">{label}</p>
-                                    </div>
+                                    <label key={i} className="flex items-start gap-3 cursor-pointer group">
+                                            <input type="checkbox" checked={termsAccepted[i]}
+                                                aria-invalid={i === 1 && Boolean(fieldErrors.inspection)}
+                                                onChange={event => setTermsAccepted(previous => previous.map((value, index) => index === i ? event.target.checked : value))}
+                                                className="mt-0.5 h-5 w-5 shrink-0 accent-[#5845D8]" />
+                                            <span className="text-xs font-medium leading-relaxed text-[#6B7280]">{label}</span>
+                                        </label>
                                 ))}
                             </div>
 
@@ -767,7 +782,7 @@ export default function SendPackage() {
                             <button
                                 type="submit"
                                 disabled={loading || !canCheckout}
-                                className="lg:hidden w-full py-4 bg-[#5845D8] hover:bg-[#4838B5] text-white rounded-[18px] font-black text-[11px] uppercase tracking-[2px] transition-all shadow-lg active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50"
+                                className="lg:hidden w-full py-4 bg-[#5845D8] hover:bg-[#4838B5] text-white rounded-[18px] font-semibold text-[13px] transition-all shadow-lg active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50"
                             >
                                 {loading ? 'Processing…' : previewLoading ? 'Calculating…' : <><span>Continue to Payment</span> <ArrowRight size={14} /></>}
                             </button>
@@ -778,48 +793,48 @@ export default function SendPackage() {
                             <div className="sticky top-24 space-y-4">
 
                                 {/* Price Summary */}
-                                <div className="bg-[#012126] rounded-[24px] p-6 text-white overflow-hidden relative shadow-xl">
+                                <div className="bg-[#171B22] rounded-[24px] p-6 text-white overflow-hidden relative shadow-xl">
                                     <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full -mr-12 -mt-12 pointer-events-none" />
-                                    <h3 className="text-[9px] font-black uppercase tracking-widest text-white/45 mb-5">Price Summary</h3>
+                                    <h3 className="text-xs font-semibold text-white/45 mb-5">Price Summary</h3>
                                     <div className="space-y-3 relative">
                                         {previewLoading && (
-                                            <div className="rounded-[14px] bg-white/10 px-3 py-2 text-[10px] font-black uppercase tracking-widest text-white/70">
+                                            <div className="rounded-[14px] bg-white/10 px-3 py-2 text-[13px] font-semibold text-white/70">
                                                 Calculating checkout total…
                                             </div>
                                         )}
                                         {previewError && (
-                                            <div className="rounded-[14px] bg-red-500/15 px-3 py-2 text-[10px] font-bold text-red-100">
+                                            <div className="rounded-[14px] bg-red-500/15 px-3 py-2 text-[13px] font-bold text-red-100">
                                                 {previewError}
                                             </div>
                                         )}
                                         {selectedTrip && formData.fromCity && (
                                             <>
-                                                <div className="text-[10px] font-black text-white/40 uppercase tracking-wider mb-4">
+                                                <div className="text-[13px] font-semibold text-white/40 mb-4">
                                                     {formData.fromCity} → {formData.toCity}
                                                 </div>
                                             </>
                                         )}
                                         <div className="flex justify-between items-center">
                                             <span className="text-sm text-white/60 font-medium">Traveler delivery rate</span>
-                                            <span className="text-sm font-black">
+                                            <span className="text-sm font-semibold">
                                                 {checkoutPreview ? `${previewCurrency} ${travelerCost.toFixed(2)}` : '--'}
                                             </span>
                                         </div>
                                         <div className="flex justify-between items-center">
                                             <span className="text-sm text-white/60 font-medium">Bago service and payment fees</span>
-                                            <span className="text-sm font-black">
+                                            <span className="text-sm font-semibold">
                                                 {checkoutPreview ? `${previewCurrency} ${bagoFee.toFixed(2)}` : '--'}
                                             </span>
                                         </div>
                                         {formData.insuranceProtection && insuranceCost > 0 && (
                                             <div className="flex justify-between items-center">
                                                 <span className="text-sm text-white/60 font-medium">Protection</span>
-                                                <span className="text-sm font-black">{previewCurrency} {insuranceCost.toFixed(2)}</span>
+                                                <span className="text-sm font-semibold">{previewCurrency} {insuranceCost.toFixed(2)}</span>
                                             </div>
                                         )}
                                         <div className="border-t border-white/10 pt-4 flex justify-between items-end">
-                                            <span className="text-[9px] font-black text-white/40 uppercase tracking-widest">Total</span>
-                                            <span className="text-2xl font-black">
+                                            <span className="text-xs font-semibold text-white/40 ">Total</span>
+                                            <span className="text-2xl font-extrabold">
                                                 {checkoutPreview ? `${previewCurrency} ${totalCost}` : '--'}
                                             </span>
                                         </div>
@@ -827,20 +842,19 @@ export default function SendPackage() {
                                 </div>
 
                                 {/* Terms — desktop */}
-                                <div className="bg-white rounded-[20px] p-5 border border-gray-100 shadow-sm space-y-2.5">
-                                    <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">Agreement</p>
+                                <div className="bg-white rounded-[20px] p-5 border border-[#ECEBF3] shadow-sm space-y-2.5">
+                                    <p className="text-xs font-semibold text-[#6B7280] mb-1">Agreement</p>
                                     {['My shipment does not contain any prohibited or restricted items.',
-                                      'I understand the traveler may inspect the contents for safety.',
+                                      'I agree that the traveller may inspect my package contents before collection.',
                                       "I agree to follow Bago's guidelines and take responsibility.",
                                     ].map((label, i) => (
-                                        <div key={i} className="flex items-start gap-3 cursor-pointer group" onClick={() => setTermsAccepted(prev => { const n = [...prev]; n[i] = !n[i]; return n; })}>
-                                            <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 transition-all ${
-                                                termsAccepted[i] ? 'bg-[#5845D8] text-white' : 'bg-gray-100 text-transparent border border-gray-200 group-hover:bg-gray-200'
-                                            }`}>
-                                                <Check size={11} />
-                                            </div>
-                                            <p className="text-[11px] font-medium text-gray-500 leading-relaxed group-hover:text-[#012126] transition-colors">{label}</p>
-                                        </div>
+                                        <label key={i} className="flex items-start gap-3 cursor-pointer group">
+                                            <input type="checkbox" checked={termsAccepted[i]}
+                                                aria-invalid={i === 1 && Boolean(fieldErrors.inspection)}
+                                                onChange={event => setTermsAccepted(previous => previous.map((value, index) => index === i ? event.target.checked : value))}
+                                                className="mt-0.5 h-5 w-5 shrink-0 accent-[#5845D8]" />
+                                            <span className="text-xs font-medium leading-relaxed text-[#6B7280]">{label}</span>
+                                        </label>
                                     ))}
                                 </div>
 
@@ -856,12 +870,12 @@ export default function SendPackage() {
                                 <button
                                     type="submit"
                                     disabled={loading || !canCheckout}
-                                    className="w-full py-4 bg-[#5845D8] hover:bg-[#4838B5] text-white rounded-[18px] font-black text-[11px] uppercase tracking-[2px] transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50"
+                                    className="w-full py-4 bg-[#5845D8] hover:bg-[#4838B5] text-white rounded-[18px] font-semibold text-[13px] transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50"
                                 >
                                     {loading ? 'Processing…' : previewLoading ? 'Calculating…' : <><span>Continue to Payment</span> <ArrowRight size={14} /></>}
                                 </button>
 
-                                <p className="text-center text-[9px] font-bold text-gray-400 uppercase tracking-widest">
+                                <p className="text-center text-xs font-bold text-[#6B7280] ">
                                     By continuing you agree to{' '}
                                     <Link to="/terms" className="text-[#5845D8] underline hover:opacity-70">Bago's terms</Link>
                                 </p>
@@ -870,7 +884,7 @@ export default function SendPackage() {
                     </div>
 
                     {/* Mobile terms link */}
-                    <p className="lg:hidden text-center text-[9px] font-bold text-gray-400 uppercase tracking-widest mt-4">
+                    <p className="lg:hidden text-center text-xs font-bold text-[#6B7280] mt-4">
                         By continuing you agree to{' '}
                         <Link to="/terms" className="text-[#5845D8] underline hover:opacity-70">Bago's terms</Link>
                     </p>

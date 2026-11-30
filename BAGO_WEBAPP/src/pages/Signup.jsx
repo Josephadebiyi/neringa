@@ -164,7 +164,7 @@ export default function Signup() {
                 trackSignupConversion(response.data.user?.id || response.data.user?._id);
                 const pendingTrip = consumePendingTripRedirect();
                 if (pendingTrip) {
-                    navigate('/send-package', { state: { trip: pendingTrip } });
+                    navigate(`/send-package?trip=${encodeURIComponent(pendingTrip.id || pendingTrip._id)}`, { state: { trip: pendingTrip } });
                 } else {
                     navigate('/dashboard');
                 }
@@ -298,7 +298,7 @@ export default function Signup() {
                                             }
                                             const pendingTrip = consumePendingTripRedirect();
                                             if (pendingTrip) {
-                                                navigate('/send-package', { state: { trip: pendingTrip } });
+                                                navigate(`/send-package?trip=${encodeURIComponent(pendingTrip.id || pendingTrip._id)}`, { state: { trip: pendingTrip } });
                                             } else {
                                                 navigate('/dashboard');
                                             }

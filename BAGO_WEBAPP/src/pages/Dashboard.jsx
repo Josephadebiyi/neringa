@@ -1,3 +1,4 @@
+import Vehicles from '../components/dashboard/Vehicles';
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
@@ -98,7 +99,7 @@ export default function Dashboard() {
     useEffect(() => {
         const params = new URLSearchParams(location.search);
         const tab = params.get('tab');
-        const allowed = ['overview', 'trips', 'services', 'shipments', 'deliveries', 'messages', 'chats', 'earnings', 'financial', 'referral', 'settings', 'insurance'];
+        const allowed = ['overview', 'vehicles', 'trips', 'services', 'shipments', 'deliveries', 'messages', 'chats', 'earnings', 'financial', 'referral', 'settings', 'insurance'];
         if (tab && allowed.includes(tab)) {
             setActiveTab(tab === 'messages' ? 'chats' : tab);
         }
@@ -247,6 +248,8 @@ export default function Dashboard() {
                     return isBusinessAccount
                         ? <FinancialReports user={user} />
                         : <Overview user={user} kycStatus={effectiveKycStatus} handleStartKyc={handleStartKyc} fetchKycStatus={fetchKycStatus} userStats={userStats} />;
+                case 'vehicles':
+                    return <Vehicles />;
                 case 'referral':
                     return <Referral user={user} />;
                 case 'business-verification':

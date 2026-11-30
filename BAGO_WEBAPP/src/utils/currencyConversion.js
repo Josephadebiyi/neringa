@@ -1,17 +1,13 @@
 import api from '../api';
 
-let ratesPromise;
-
+let ratesPromise, cachedRates, fetchedAt = 0;
 async function getRates() {
-    ratesPromise ||= api.get('/api/bago/get-settings').then((response) => {
-        const data = response.data?.data || response.data || {};
-        const rates = data.exchangeRates || data.exchange_rates;
-        if (!rates || typeof rates !== 'object') throw new Error('Exchange rates unavailable');
-        return { USD: 1, ...rates };
-    }).catch((error) => {
-        ratesPromise = null;
-        throw error;
-    });
+    if (cachedRates && Date.now()-fetchedAt<10*60*1000) return cachedRates;
+    if (!ratesPromise) ratesPromise=api.get('/api/currency/rates').then(response=>{
+        const data=response.data;
+        if(data?.success!==true || data.baseCurrency!=='USD' || Number(data.rates?.USD)!==1)throw Error('Verified exchange rates unavailable');
+        cachedRates=data.rates;fetchedAt=Date.now();return cachedRates;
+    }).finally(()=>{ratesPromise=null;});
     return ratesPromise;
 }
 

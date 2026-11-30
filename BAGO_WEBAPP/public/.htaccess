@@ -1,3 +1,32 @@
+# Security headers must be HTTP response headers (not HTML meta tags).
+# Host-only HSTS: add includeSubDomains only after auditing every subdomain's TLS.
+<IfModule mod_headers.c>
+  Header onsuccess unset Strict-Transport-Security
+  Header always set Strict-Transport-Security "max-age=31536000" "expr=%{HTTPS} == 'on' || req('X-Forwarded-Proto') == 'https'"
+  Header onsuccess unset X-Content-Type-Options
+  Header always set X-Content-Type-Options "nosniff"
+  Header onsuccess unset X-Frame-Options
+  Header always set X-Frame-Options "DENY"
+  Header onsuccess unset Referrer-Policy
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  # KYC requires camera/microphone in vendor frames; location is used by Bago.
+  # Do not globally disable those capabilities.
+  Header always set Permissions-Policy "geolocation=(self), payment=(self https://js.stripe.com), usb=(), serial=(), hid=()"
+  Header onsuccess unset Content-Security-Policy
+  Header always set Content-Security-Policy "base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://*.stripe.com https://*.flutterwave.com https://*.paystack.co; upgrade-insecure-requests"
+  # Observe vendor dependencies before enforcing the resource allowlist.
+  # Browser DevTools shows violations; no unimplemented reporting endpoint.
+  Header onsuccess unset Content-Security-Policy-Report-Only
+  Header always set Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://accounts.google.com https://js.stripe.com https://js.cuoral.com https://*.dojah.io; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; img-src 'self' data: blob: https:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://neringa.onrender.com wss://neringa.onrender.com https://ipapi.co https://photon.komoot.io https://nominatim.openstreetmap.org https://api.exchangerate-api.com https://*.stripe.com https://*.cuoral.com wss://*.cuoral.com https://*.dojah.io https://*.prembly.com https://*.google-analytics.com https://*.googleadservices.com https://*.google.com https://*.doubleclick.net; frame-src 'self' https://accounts.google.com https://*.stripe.com https://*.dojah.io https://*.prembly.com https://*.cuoral.com; worker-src 'self' blob:; media-src 'self' blob: https:; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
+  Header onsuccess unset X-Powered-By
+  Header always unset X-Powered-By
+  <FilesMatch "\.html$">
+    Header always set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+</IfModule>
+
+Options -Indexes
+
 # MIME types — must come before rewrite rules
 AddType image/svg+xml .svg
 AddType image/svg+xml .svgz
@@ -14,8 +43,15 @@ AddType text/css .css
   RewriteEngine On
   RewriteBase /
 
-  # 1. Force HTTPS
+  # Block sensitive files before the SPA fallback; keep domain verification open.
+  RewriteRule (^|/)\.(?!well-known(?:/|$)) - [F,L,NC]
+  RewriteRule (^|/)(?:node_modules|vendor)(?:/|$) - [F,L,NC]
+  RewriteRule (^|/)(?:package(?:-lock)?\.json|yarn\.lock|composer\.(?:json|lock)|Dockerfile|docker-compose\.ya?ml)$ - [F,L,NC]
+  RewriteRule \.(?:sql|sqlite3?|bak|log|pem|key|map)$ - [F,L,NC]
+
+  # 1. Force HTTPS (Hostinger may terminate TLS at its trusted CDN).
   RewriteCond %{HTTPS} off
+  RewriteCond %{HTTP:X-Forwarded-Proto} !^https$ [NC]
   RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
   # 2. Serve .well-known files directly (Apple Pay domain verification)

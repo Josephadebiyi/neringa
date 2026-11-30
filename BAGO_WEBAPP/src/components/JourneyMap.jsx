@@ -1,3 +1,4 @@
+import { getPlaceCoordinates as geocode } from '../services/placeCoordinates';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { MapContainer, TileLayer, Polyline, Marker, useMap } from 'react-leaflet';
 import L from 'leaflet';
@@ -11,37 +12,7 @@ L.Icon.Default.mergeOptions({
     shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png',
 });
 
-const geocodeCache = {};
 
-async function geocode(city, country) {
-    const key = `${city}|${country}`.toLowerCase();
-    if (geocodeCache[key] !== undefined) return geocodeCache[key];
-
-    const queries = [
-        `${city}, ${country}`,
-        city,
-    ];
-
-    for (const q of queries) {
-        try {
-            const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1`;
-            const res = await fetch(url, {
-                headers: { 'User-Agent': 'BagoApp/1.0 (journey-map)' },
-            });
-            const data = await res.json();
-            if (data && data[0]) {
-                const result = { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
-                geocodeCache[key] = result;
-                return result;
-            }
-        } catch (_) {
-            // try next query
-        }
-    }
-
-    geocodeCache[key] = null;
-    return null;
-}
 
 function lerp(a, b, t) {
     return a + (b - a) * t;
@@ -106,13 +77,14 @@ function FitBoundsOnMount({ from, to }) {
     useEffect(() => {
         if (from && to) {
             const bounds = L.latLngBounds([[from.lat, from.lng], [to.lat, to.lng]]);
-            map.fitBounds(bounds, { padding: [40, 40] });
+            if (from.lat === to.lat && from.lng === to.lng) map.setView([from.lat, from.lng], 14);
+            else map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
         }
     }, [from, to, map]);
     return null;
 }
 
-export default function JourneyMap({ fromCity, fromCountry, toCity, toCountry, travelMeans, status, departureDate, arrivalDate }) {
+export default function JourneyMap({ fromCity, fromCountry, toCity, toCountry, travelMeans, status, departureDate, arrivalDate, allowSimulation = false }) {
     const [fromCoord, setFromCoord] = useState(null);
     const [toCoord, setToCoord] = useState(null);
     const [geocodeError, setGeocodeError] = useState(false);
@@ -212,9 +184,9 @@ export default function JourneyMap({ fromCity, fromCountry, toCity, toCountry, t
                 zoom={4}
                 style={{ width: '100%', height: '100%' }}
                 zoomControl={false}
-                attributionControl={false}
+                attributionControl={true}
             >
-                <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+                <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
                 <FitBoundsOnMount from={fromCoord} to={toCoord} />
 
                 {/* Route line */}
@@ -231,21 +203,21 @@ export default function JourneyMap({ fromCity, fromCountry, toCity, toCountry, t
                 {/* Destination dot */}
                 <Marker position={[toCoord.lat, toCoord.lng]} icon={makeDotIcon('#ef4444')} />
                 {/* Vehicle */}
-                <Marker position={vehiclePos} icon={makeVehicleIcon(travelMeans)} />
+                {allowSimulation && <Marker position={vehiclePos} icon={makeVehicleIcon(travelMeans)} />}
             </MapContainer>
 
             {/* Progress badge */}
             <div className="absolute top-3 left-3 z-[1000] bg-white/95 backdrop-blur-sm rounded-xl px-3 py-1.5 shadow-sm border border-gray-100">
-                <span className="text-[9px] font-black text-[#5845D8] uppercase tracking-widest">{pct}%</span>
+                <span className="text-[9px] font-black text-[#5845D8] uppercase tracking-widest">{allowSimulation ? `${pct}%` : 'Route overview · not live tracking'}</span>
             </div>
 
             {/* Simulate button */}
-            <button
+            {allowSimulation && <button
                 onClick={simulating ? stopSim : startSim}
                 className="absolute bottom-3 right-3 z-[1000] bg-white/95 backdrop-blur-sm rounded-xl px-3 py-1.5 shadow-sm border border-gray-100 text-[9px] font-black text-[#012126] uppercase tracking-widest hover:bg-white transition-all"
             >
                 {simulating ? 'Stop' : `${vehicleEmoji(travelMeans)} Simulate`}
-            </button>
+            </button>}
         </div>
     );
 }

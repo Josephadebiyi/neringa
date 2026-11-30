@@ -1,3 +1,4 @@
+import api from '../api';
 import { countries, locations } from './countries';
 
 export const normalizeText = (value = '') =>
@@ -124,48 +125,13 @@ const fetchJson = async (url) => {
     }
 };
 
-const searchPhoton = async (inputValue) => {
-    const data = await fetchJson(
-        `https://photon.komoot.io/api/?q=${encodeURIComponent(inputValue)}&limit=12&lang=en`,
-    );
-    return (data.features || []).map((feature) => {
-        const properties = feature.properties || {};
-        const city = properties.city || properties.name || properties.locality || '';
-        const country = properties.country || '';
-        if (!city || !country) return null;
-        return {
-            value: `photon:${city}:${country}`,
-            label: `${city}, ${country}`,
-            city,
-            country,
-            flag: codeToFlag(properties.countrycode || ''),
-            type: 'city',
-            searchText: normalizeText(`${city} ${country}`),
-        };
-    }).filter(Boolean);
-};
-
-const searchNominatim = async (inputValue) => {
-    const data = await fetchJson(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(inputValue)}&format=jsonv2&addressdetails=1&limit=10&accept-language=en`,
-    );
-    return data.map((item) => {
-        const address = item.address || {};
-        const city = address.city || address.town || address.municipality ||
-            address.village || address.county || item.name ||
-            item.display_name?.split(',')[0]?.trim() || '';
-        const country = address.country || '';
-        if (!city || !country) return null;
-        return {
-            value: `nominatim:${city}:${country}`,
-            label: `${city}, ${country}`,
-            city,
-            country,
-            flag: codeToFlag(address.country_code || ''),
-            type: 'city',
-            searchText: normalizeText(`${city} ${country}`),
-        };
-    }).filter(Boolean);
+const searchPhoton = async inputValue => {
+    const response = await api.get('/api/bago/v2/places/autocomplete',{params:{input:inputValue,lang:'en'}});
+    return (response.data?.data?.suggestions || []).map(p=>({
+        value:p.placeId,placeId:p.placeId,label:p.description,city:p.primary,country:p.country,
+        flag:codeToFlag(p.countryCode),type:'city',lat:p.lat,lng:p.lng,region:p.region,parentCity:p.city,
+        searchText:normalizeText(p.description),
+    }));
 };
 
 // Async loader: local results plus worldwide geocoding. Each invocation owns
@@ -200,15 +166,8 @@ export const loadCityOptions = async (inputValue) => {
                 // Photon can occasionally be unavailable; Nominatim is the
                 // secondary worldwide source rather than leaving only local cities.
             }
-            if (worldwide.length === 0) {
-                try {
-                    worldwide = await searchNominatim(query);
-                } catch {
-                    worldwide = [];
-                }
-            }
             const normalizedWorldwide = uniqueCities(worldwide).slice(0, 10);
-            citySearchCache.set(norm, normalizedWorldwide);
+            if (normalizedWorldwide.length) citySearchCache.set(norm, normalizedWorldwide);
             return uniqueCities([...local, ...normalizedWorldwide]);
 };
 

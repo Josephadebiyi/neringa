@@ -35,7 +35,7 @@ export default function TripView() {
     const handleBook = () => {
         if (authLoading) return;
         if (isAuthenticated) {
-            navigate('/send-package', { state: { trip } });
+            navigate(`/send-package?trip=${encodeURIComponent(trip.id || trip._id)}`, { state: { trip } });
         } else {
             setPendingTripRedirect(trip);
             navigate('/signup');

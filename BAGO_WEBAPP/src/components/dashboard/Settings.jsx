@@ -1,3 +1,4 @@
+import { peekPendingTripRedirect, consumePendingTripRedirect } from '../../utils/pendingTrip';
 import React, { useState, useEffect, useRef } from 'react';
 import api from '../../api';
 import { User, Mail, Shield, Camera, Check, RefreshCw, Landmark, CheckCircle, ShieldCheck, AlertCircle, ChevronDown, Search } from 'lucide-react';
@@ -561,6 +562,14 @@ export default function Settings({ user, checkAuthStatus }) {
     return (
         <div className="space-y-6 max-w-[1200px] pb-10 font-sans text-[#111827]">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <section className="rounded-3xl border bg-white p-5">
+                    <h3 className="font-bold">About your profile</h3>
+                    {peekPendingTripRedirect() && <button onClick={()=>{const trip=consumePendingTripRedirect();if(trip)navigate(`/send-package?trip=${encodeURIComponent(trip.id||trip._id)}`,{state:{trip}});}} className="my-3 block font-bold text-[#5845D8]">Continue your saved delivery →</button>}
+
+                    <p className="mt-2 text-sm text-gray-600">Find your invite code, referral link and reward eligibility.</p>
+                    <button onClick={()=>navigate('/dashboard?tab=referral')} className="mt-3 font-bold text-[#5845D8]">Bago Rewards and referrals →</button>
+                    <button onClick={()=>navigate('/dashboard?tab=vehicles')} className="ml-4 mt-3 font-bold text-[#5845D8]">My vehicles →</button>
+                </section>
                 {/* Profile Edit */}
                 <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm space-y-5">
                     <div className="flex items-center gap-2 border-b border-gray-50 pb-3 mb-4">

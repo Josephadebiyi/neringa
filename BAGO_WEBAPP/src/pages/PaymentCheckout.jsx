@@ -1,51 +1,31 @@
+import { useAuth } from '../AuthContext';
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { LockKeyhole, ShieldCheck, AlertCircle } from 'lucide-react';
 import api from '../api';
+import { customerError } from '../utils/customerErrors';
 
-const CHECKOUT_STASH_KEY = 'bago_flutterwave_checkout';
+import StripeWebCheckout from '../components/StripeWebCheckout';
+import { preloadStripeWeb } from '../utils/stripeWeb';
+import { paymentProviderForCurrency, preparePaymentCheckout } from '../utils/paymentCheckout';
+export { CHECKOUT_STASH_KEY } from '../utils/paymentCheckout';
 
-// African currencies pay through Flutterwave (local cards, bank transfer,
-// mobile money). Everything else uses Stripe's hosted checkout, which shows
-// cards, Apple Pay, Google Pay, Revolut Pay and, in Spain, Bizum.
-// Matches flutterwaveOnlyCurrencies in the mobile app.
-const FLUTTERWAVE_CURRENCIES = new Set([
-    'NGN', 'GHS', 'KES', 'ZAR', 'UGX', 'TZS', 'RWF', 'XOF', 'XAF', 'ZMW',
-    'MWK', 'EGP', 'SLL', 'ETB', 'MAD',
-]);
+const checkoutErrorMessage = error => customerError(error, 'Payment checkout could not load. Please try again.');
 
-export const paymentProviderForCurrency = (currency) =>
-    FLUTTERWAVE_CURRENCIES.has(String(currency || '').toUpperCase()) ? 'flutterwave' : 'stripe';
-
-function checkoutErrorMessage(error, fallback = 'Payment checkout could not load.') {
-    const data = error?.response?.data;
-    const raw = data?.message || data?.error || error?.message || fallback;
-    const value = String(raw || '').toLowerCase();
-    if (
-        data?.code === 'EXCHANGE_RATE_EXPIRED' ||
-        data?.code === 'EXCHANGE_RATE_MISSING' ||
-        value.includes('exchange rates are stale') ||
-        value.includes('exchange rates are not available') ||
-        value.includes('exchange rate refresh failed') ||
-        value.includes('exchange rate missing')
-    ) {
-        return 'Pricing is temporarily unavailable while exchange rates refresh. Please try again in a few minutes.';
-    }
-    return raw;
-}
-
-// Both providers use a hosted-page redirect — the browser leaves Bago
-// entirely, so checkout details are stashed in sessionStorage before
-// redirecting out and read back by PaymentCallback.jsx on return.
 export default function PaymentCheckout() {
     const [params] = useSearchParams();
     const navigate = useNavigate();
+    const { user, isAuthenticated, loading: authLoading } = useAuth();
+    const verified = ['approved','verified','completed'].includes(String(user?.kycStatus || user?.kyc_status || '').trim().toLowerCase());
 
     const [error, setError] = useState('');
     const [redirecting, setRedirecting] = useState(false);
     const [loading, setLoading] = useState(true);
-    const [authorizationUrl, setAuthorizationUrl] = useState('');
+    const [prepared, setPrepared] = useState(null);
     const [quotedCheckout, setQuotedCheckout] = useState(null);
+    const [funding, setFunding] = useState({useCredits:false,useWallet:false});
+    const [fundingOptions, setFundingOptions] = useState(null);
+    const [fundingError, setFundingError] = useState('');
 
     const checkout = useMemo(() => ({
         packageId:          params.get('packageId')          || '',
@@ -63,9 +43,10 @@ export default function PaymentCheckout() {
     const isAddKgMode = Boolean(checkout.requestId && checkout.additionalKg > 0);
 
     useEffect(() => {
-        const invalid = isAddKgMode
+        if (authLoading || !isAuthenticated || !verified) return;
+        const invalid = !Number.isFinite(checkout.amount) || checkout.amount <= 0 || (isAddKgMode
             ? (!checkout.requestId || checkout.additionalKg <= 0 || checkout.amount <= 0)
-            : (!checkout.packageId || !checkout.tripId || !checkout.travelerId || checkout.amount <= 0);
+            : (!checkout.packageId || !checkout.tripId || !checkout.travelerId || checkout.amount <= 0));
 
         if (invalid) {
             setError('Checkout details are incomplete. Please go back and try again.');
@@ -74,108 +55,58 @@ export default function PaymentCheckout() {
         }
 
         let alive = true;
+        // Download secure card entry while the server prepares the intent.
+        if (!isAddKgMode && paymentProviderForCurrency(checkout.currency) === 'stripe') {
+            void preloadStripeWeb().catch(() => {});
+        }
 
+        setLoading(true);
+        setError('');
+        setPrepared(null);
         async function boot() {
             try {
-                const authoritative = isAddKgMode
-                    ? (await api.post('/api/checkout/additional-weight-preview', {requestId: checkout.requestId, additionalKg: checkout.additionalKg})).data.preview
-                    : null;
-                const paymentCheckout = authoritative ? {...checkout, packageId: authoritative.packageId, tripId: authoritative.tripId,
-                    travelerId: authoritative.travelerId, amount: authoritative.totalAmount, currency: authoritative.senderCurrency, weightQuote: authoritative} : checkout;
-                if (alive) setQuotedCheckout(paymentCheckout);
-                const initBody = isAddKgMode ? {
-                    requestId:    checkout.requestId,
-                    additionalKg: checkout.additionalKg,
-                    amount:       paymentCheckout.amount,
-                    currency:     paymentCheckout.currency,
-                } : {
-                    packageId: checkout.packageId,
-                    tripId:    checkout.tripId,
-                    amount:    checkout.amount,
-                    currency:  checkout.currency,
-                    metadata: {
-                        insurance:     checkout.insurance,
-                        insuranceCost: checkout.insuranceCost,
-                    },
-                };
-                if (paymentProviderForCurrency(paymentCheckout.currency) === 'stripe') {
-                    const res = await api.post('/api/payments/stripe-checkout', {
-                        packageId:  paymentCheckout.packageId,
-                        tripId:     paymentCheckout.tripId,
-                        travelerId: paymentCheckout.travelerId,
-                        amount:     paymentCheckout.amount,
-                        currency:   paymentCheckout.currency,
-                        insurance:  !isAddKgMode && checkout.insurance,
-                        termsAccepted: true,
-                        ...(isAddKgMode && { requestId: checkout.requestId, additionalKg: checkout.additionalKg }),
-                    });
-                    if (!alive) return;
-                    sessionStorage.setItem(CHECKOUT_STASH_KEY, JSON.stringify({
-                        ...paymentCheckout,
-                        isAddKgMode,
-                        provider: 'stripe',
-                    }));
-                    // This booking was already paid; only the shipment needs creating.
-                    if (res.data?.recovered && res.data?.paymentIntentId) {
-                        navigate(`/payment/callback?provider=stripe&payment_intent=${encodeURIComponent(res.data.paymentIntentId)}`, { replace: true });
-                        return;
-                    }
-                    if (!res.data?.url) {
-                        throw new Error(res.data?.message || 'Could not start checkout.');
-                    }
-                    setAuthorizationUrl(res.data.url);
-                    return;
+                if (!isAddKgMode) {
+                    try {
+                        const response = await api.post('/api/bago/v2/checkout/funding-options', {tripId:checkout.tripId, packageId:checkout.packageId, insurance:checkout.insurance, ...funding});
+                        if (!alive) return;
+                        setFundingOptions(response.data?.data || null); setFundingError('');
+                    } catch { if (alive) { setFundingOptions(null); setFundingError('Balances could not be verified. You can retry or continue without Bago balances.'); } }
                 }
-
-                const res = await api.post('/api/payments/flutterwave/initialize', initBody);
-                if (!alive) return;
-                const url = res.data?.authorizationUrl || res.data?.data?.authorizationUrl;
-                const reference = res.data?.reference || res.data?.data?.reference;
-                if (!url || !reference) {
-                    throw new Error(res.data?.message || 'Could not start checkout.');
-                }
-
-                // Stash everything PaymentCallback.jsx needs to create the shipment
-                // once Flutterwave redirects back — the return URL only carries the
-                // transaction reference, not the full checkout context.
-                sessionStorage.setItem(CHECKOUT_STASH_KEY, JSON.stringify({
-                    ...paymentCheckout,
-                    isAddKgMode,
-                    provider: 'flutterwave',
-                    reference,
-                }));
-
-                setAuthorizationUrl(url);
+                if (alive) setQuotedCheckout(checkout);
             } catch (err) {
-                if (!alive) return;
-                // Exchange rates moved past the allowed drift since the price was
-                // shown: reload checkout once with the fresh total and say so.
-                const data = err?.response?.data;
-                const freshTotal = Number(data?.preview?.totalAmount);
-                if (data?.code === 'CHECKOUT_PRICE_CHANGED' && freshTotal > 0 && params.get('repriced') !== '1') {
-                    const next = new URLSearchParams(params);
-                    next.set('amount', freshTotal.toFixed(2));
-                    if (checkout.insurance) next.set('insuranceCost', String(Number(data.preview.insuranceAmount || 0)));
-                    next.set('repriced', '1');
-                    navigate(`/checkout/payment?${next.toString()}`, { replace: true });
-                    return;
-                }
-                setError(checkoutErrorMessage(err));
+                if (alive) setError(checkoutErrorMessage(err));
             } finally {
                 if (alive) setLoading(false);
             }
         }
-
         boot();
         return () => { alive = false; };
-    }, [checkout.packageId, checkout.tripId, checkout.travelerId, checkout.requestId, checkout.additionalKg, (quotedCheckout || checkout).amount, (quotedCheckout || checkout).currency, isAddKgMode]);
+    }, [checkout, isAddKgMode, funding, authLoading, isAuthenticated, verified, user?.id, user?._id]);
 
-    const goToCheckout = () => {
-        if (!authorizationUrl) return;
-        setRedirecting(true);
-        window.location.href = authorizationUrl;
+    const startCheckout = async () => {
+        if (loading || prepared) return;
+        if ((funding.useCredits || funding.useWallet) && !fundingOptions) { setError('Verify balances before applying credits or wallet funds.'); return; }
+        setLoading(true); setError('');
+        try {
+            const result = await preparePaymentCheckout({...checkout,...funding, balanceCoversAll: Number(fundingOptions?.charge) === 0 && (funding.useCredits || funding.useWallet)}, api);
+            setPrepared(result); setQuotedCheckout(result);
+        } catch (error) { setError(checkoutErrorMessage(error)); }
+        finally { setLoading(false); }
     };
 
+    const continueStripeBooking = (reference = prepared?.reference) => {
+        navigate(`/payment/callback?provider=stripe&payment_intent=${encodeURIComponent(reference)}`);
+    };
+
+    const goToFlutterwave = () => {
+        if (!prepared?.authorizationUrl) return;
+        setRedirecting(true);
+        window.location.assign(prepared.authorizationUrl);
+    };
+
+    if (authLoading) return <div className="p-8">Checking your account…</div>;
+    if (!isAuthenticated) return <div className="p-8"><Link to={`/login?redirect=${encodeURIComponent(`/checkout/payment?${params.toString()}`)}`}>Sign in to continue checkout</Link></div>;
+    if (!verified) return <div className="p-8"><h1 className="text-xl font-bold">Identity verification required</h1><p>Complete approved KYC before booking or payment.</p><Link to="/verify" className="font-bold text-[#5845D8]">Verify your identity →</Link></div>;
     return (
         <div className="min-h-screen bg-[#f5f6f8] px-4 py-5 text-[#111827]">
             <div className="mx-auto max-w-4xl">
@@ -195,18 +126,24 @@ export default function PaymentCheckout() {
                             <div className="mb-5">
                                 <h1 className="text-lg font-black tracking-tight">Pay Now</h1>
                                 <p className="mt-1 text-xs font-bold text-gray-400">
-                                    {paymentProviderForCurrency((quotedCheckout || checkout).currency) === 'stripe'
-                                        ? 'Card, Apple Pay, Google Pay and more — choose your method on the next page.'
-                                        : 'Card, Apple Pay, bank transfer & mobile money — choose your method on the next page.'}
+                                    {prepared?.provider === 'stripe'
+                                        ? 'Pay by card or use Apple Pay when available.'
+                                        : prepared?.provider === 'flutterwave'
+                                            ? 'Choose from the payment methods available for your currency on Flutterwave.'
+                                            : 'Preparing the payment options for your currency.'}
                                 </p>
                             </div>
 
-                            {params.get('repriced') === '1' && !error && (
-                                <div className="mb-4 rounded-[14px] border border-amber-100 bg-amber-50 p-4 text-xs font-bold text-amber-700">
-                                    The price was updated because exchange rates changed. Check the new total before paying.
-                                </div>
-                            )}
-
+                            {!prepared && !isAddKgMode && <div className="mb-5 space-y-3 rounded-xl border p-4">
+                                <h2 className="font-bold">Use Bago balances</h2>
+                                <label className="flex gap-2"><input type="checkbox" checked={funding.useCredits} disabled={loading || !fundingOptions || !Number(fundingOptions.creditDetails?.maxUsable)} onChange={e=>setFunding(f=>({...f,useCredits:e.target.checked}))}/> Shipping credits <span className="ml-auto">{checkout.currency} {Number(fundingOptions?.creditDetails?.balance || 0).toFixed(2)}</span></label>
+                                <p className="text-xs text-gray-500">Promotional credit covers eligible Bago service fees, subject to campaign limits. It is not withdrawable cash.</p>
+                                <label className="flex gap-2"><input type="checkbox" checked={funding.useWallet} disabled={loading || !fundingOptions || !Number(fundingOptions.walletDetails?.usable)} onChange={e=>setFunding(f=>({...f,useWallet:e.target.checked}))}/> Cash wallet <span className="ml-auto">{fundingOptions?.walletDetails?.reason === 'currency_mismatch' ? 'Wallet currency differs' : fundingOptions ? `${checkout.currency} ${Number(fundingOptions.walletDetails?.balance || 0).toFixed(2)}` : '—'}</span></label>
+                                {fundingOptions && <p className="text-sm">Credits applied: {checkout.currency} {Number(fundingOptions.credit).toFixed(2)} · Wallet: {checkout.currency} {Number(fundingOptions.wallet).toFixed(2)} · Remaining: {checkout.currency} {Number(fundingOptions.charge).toFixed(2)}</p>}
+                                {fundingError && <p role="status" className="text-sm text-amber-700">{fundingError}</p>}
+                            </div>}
+                            {!prepared && !loading && <button onClick={startCheckout} className="mb-4 w-full rounded-2xl bg-[#5845D8] p-4 font-bold text-white">Continue to payment</button>}
+                            {prepared?.fullyFunded && <button onClick={()=>navigate(`/payment/callback?provider=bago_wallet&reference=${encodeURIComponent(prepared.reference)}`)} className="w-full rounded-2xl bg-[#5845D8] p-4 font-bold text-white">Confirm shipment with Bago balance</button>}
                             {/* Error */}
                             {error && (
                                 <div className="mb-4 flex items-start gap-3 rounded-[14px] border border-red-100 bg-red-50 p-4 text-xs font-bold text-red-600">
@@ -224,17 +161,23 @@ export default function PaymentCheckout() {
                                 </div>
                             )}
 
-                            {!loading && !redirecting && !error && (
+                            {!loading && !redirecting && !error && prepared?.provider === 'flutterwave' && (
                                 <button
-                                    onClick={goToCheckout}
+                                    onClick={goToFlutterwave}
                                     className="w-full rounded-2xl bg-[#5845D8] py-4 text-sm font-black uppercase tracking-widest text-white shadow-lg shadow-[#5845D8]/20 transition-all hover:bg-[#4838B5]"
                                 >
-                                    Pay Now
+                                    Continue to Flutterwave
                                 </button>
                             )}
 
+                            {!loading && !error && prepared?.provider === 'stripe' && (
+                                ['succeeded', 'processing'].includes(prepared.paymentStatus)
+                                    ? <button onClick={() => continueStripeBooking()} className="w-full rounded-2xl bg-[#5845D8] py-4 font-bold text-white">Continue to shipment confirmation</button>
+                                    : <StripeWebCheckout checkout={prepared} onPaid={continueStripeBooking} />
+                            )}
+
                             <p className="mt-4 text-center text-[10px] text-gray-400 font-medium">
-                                By completing this payment you agree to Bago's terms of service.
+                                By completing this payment you agree to Bago’s <Link to="/terms" className="underline">Terms</Link> and <Link to="/refund-policy" className="underline">Refund and Cancellation Policy</Link>. <Link to="/contact" className="underline">Contact us</Link>.
                             </p>
                         </section>
                     </main>
@@ -243,7 +186,7 @@ export default function PaymentCheckout() {
                     <aside className="h-fit rounded-[22px] border border-gray-200 bg-white p-5 shadow-[0_18px_42px_rgba(16,24,40,0.07)] lg:sticky lg:top-5">
                         {isAddKgMode && (
                             <div className="mb-4 rounded-[14px] bg-[#5845D8]/5 border border-[#5845D8]/10 px-4 py-3">
-                                <p className="text-[8px] font-black text-[#5845D8] uppercase tracking-widest mb-1">Additional Weight</p>
+                                <p className="text-[8px] font-black text-[#5845D8] uppercase tracking-widest mb-1">Overweight · add kg</p>
                                 <p className="text-base font-black text-[#012126]">+{checkout.additionalKg} KG</p>
                                 <p className="text-[9px] text-gray-400 font-bold mt-0.5">Added to existing shipment</p>
                                 {quotedCheckout?.weightQuote && <p className="text-xs text-gray-600 mt-2">Trip rate: {quotedCheckout.weightQuote.travelerCurrency} {quotedCheckout.weightQuote.travelerPricePerKg}/kg. Standard fees and any currency conversion are included in the total below.</p>}
@@ -287,5 +230,3 @@ export default function PaymentCheckout() {
         </div>
     );
 }
-
-export { CHECKOUT_STASH_KEY };
