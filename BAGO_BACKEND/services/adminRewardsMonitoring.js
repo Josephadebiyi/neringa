@@ -1,4 +1,7 @@
 import { query } from '../lib/postgres/db.js';
+import { getActiveCampaign, getCampaignBudget } from './rewardsEngine.js';
+import { isFeatureEnabled } from './featureFlags.js';
+import { toCountryCode } from './countryCodes.js';
 
 // Keep every currency separate: these are ledger amounts, never display-only FX.
 export async function rewardBalances(userId = null) {
@@ -23,6 +26,7 @@ export async function rewardUsers({ search = '', page = 1 } = {}) {
   // Literal substring matching; user input cannot introduce wildcard scans.
   const needle = search.replace(/[\\%_]/g, '\\$&');
   const result = await query(`SELECT p.id, p.first_name, p.last_name, p.email, p.kyc_status, p.referral_code,
+      (SELECT COALESCE(jsonb_agg(b), '[]'::jsonb) FROM (SELECT currency, SUM(amount) FILTER (WHERE kind='welcome_credit') AS welcome_issued, COALESCE(SUM(remaining) FILTER (WHERE kind='welcome_credit' AND status='available' AND (expires_at IS NULL OR expires_at>now())),0) AS welcome_remaining FROM public.reward_credit_entries WHERE user_id=p.id AND kind='welcome_credit' GROUP BY currency) b) AS welcome_credits,
       w.currency AS wallet_currency, w.available_balance AS wallet_available, w.escrow_balance AS wallet_escrow,
       COUNT(*) OVER()::int AS total
     FROM public.profiles p LEFT JOIN public.wallet_accounts w ON w.user_id = p.id
@@ -32,7 +36,7 @@ export async function rewardUsers({ search = '', page = 1 } = {}) {
 }
 
 export async function rewardUserDetail(id) {
-  const profile = await query(`SELECT id, first_name, last_name, email, kyc_status, referral_code FROM public.profiles WHERE id=$1`, [id]);
+  const profile = await query(`SELECT id, first_name, last_name, email, country, kyc_status, referral_code FROM public.profiles WHERE id=$1`, [id]);
   if (!profile.rows.length) throw Object.assign(new Error('User not found.'), { statusCode: 404 });
   const [balances, wallet, entries, checkouts, referrals, transactions] = await Promise.all([
     rewardBalances(id),
@@ -43,5 +47,21 @@ export async function rewardUserDetail(id) {
     query(`SELECT id, type, amount, currency, status, description, request_id, created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]),
   ]);
   const friends = await query(`SELECT id, first_name, last_name, email, kyc_status, created_at FROM public.profiles WHERE referred_by=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]);
-  return { user: profile.rows[0], ...balances, wallet: wallet.rows, entries: entries.rows, checkouts: checkouts.rows, referrals: referrals.rows, friends: friends.rows, transactions: transactions.rows, ledgerLimit: 200 };
+  const welcome = await query("SELECT COUNT(*)::int AS count FROM public.reward_credit_entries WHERE user_id=$1 AND kind='welcome_credit'", [id]);
+  let welcomeStatus = welcome.rows[0].count > 0 ? 'Granted — see credit balance and expiry below.' : profile.rows[0].kyc_status !== 'approved' ? 'Not granted: approved identity verification (KYC) is required.' : 'No welcome grant recorded. Check rewards feature flag, active market campaign, budget and KYC event processing. This is not a cash wallet balance.';
+  if (!welcome.rows[0].count && profile.rows[0].kyc_status === 'approved') {
+    const country = toCountryCode(profile.rows[0].country);
+    const campaign = await getActiveCampaign({ query }, country);
+    if (!(await isFeatureEnabled('rewards_v2', { country }))) welcomeStatus = 'Not granted: rewards are disabled for this market.';
+    else if (!campaign) welcomeStatus = 'Not granted: no active reward campaign covers this user’s market.';
+    else if (Number(campaign.welcome_credit) <= 0) welcomeStatus = 'Not granted: the active campaign has no welcome credit amount.';
+    else {
+      const budget = await getCampaignBudget({ query }, campaign.id);
+      welcomeStatus = budget.available < Number(campaign.welcome_credit)
+        ? 'Not granted: the active campaign has insufficient uncommitted budget.'
+        : 'No welcome grant recorded despite approved KYC and an active funded campaign. Review KYC processing and exchange-rate incidents; no credit has been added by this read-only screen.';
+    }
+  }
+  const emails = await query("SELECT o.status, o.attempts, o.created_at, o.sent_at FROM public.reward_email_outbox o JOIN public.reward_credit_entries e ON o.idempotency_key='welcome-credit:' || e.id::text WHERE e.user_id=$1 ORDER BY o.created_at DESC LIMIT 50", [id]);
+  return { welcomeStatus, welcomeEmails: emails.rows, user: profile.rows[0], ...balances, wallet: wallet.rows, entries: entries.rows, checkouts: checkouts.rows, referrals: referrals.rows, friends: friends.rows, transactions: transactions.rows, ledgerLimit: 200 };
 }

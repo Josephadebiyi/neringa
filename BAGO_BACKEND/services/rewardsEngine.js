@@ -41,7 +41,7 @@ export class RewardError extends Error {
 // Campaigns and budget
 // ---------------------------------------------------------------------------
 
-async function getActiveCampaign(db, countryCode, { lock = false } = {}) {
+export async function getActiveCampaign(db, countryCode, { lock = false } = {}) {
   if (!countryCode) return null;
   // The market's own campaign wins; otherwise one that also covers this
   // market (extra_countries), or every market ('*').

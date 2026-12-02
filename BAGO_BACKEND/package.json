@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "dev": "nodemon server.js",
+    "dev": "node --watch server.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "config:check": "node scripts/checkConfiguration.js",
@@ -32,7 +32,7 @@
     "express": "^5.1.0",
     "express-fileupload": "^1.5.2",
     "express-rate-limit": "8.5.1",
-    "firebase-admin": "^13.0.0",
+    "firebase-admin": "14.5.1",
     "geoip-lite": "1.4.10",
     "google-auth-library": "^10.6.1",
     "jsonwebtoken": "^9.0.2",
@@ -59,7 +59,9 @@
   },
   "devDependencies": {
     "vite": "^7.3.6",
-    "vitest": "^4.1.10",
-    "nodemon": "^3.1.10"
+    "vitest": "^4.1.10"
+  },
+  "engines": {
+    "node": ">=22 <25"
   }
 }

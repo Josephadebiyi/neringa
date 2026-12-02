@@ -167,17 +167,19 @@ const getFirebaseAdmin = async () => {
   }
 
   try {
-    const { default: admin } = await import('firebase-admin');
-    if (!admin.apps.length) {
+    const { getApps, initializeApp, cert } = await import('firebase-admin/app');
+    const { getMessaging } = await import('firebase-admin/messaging');
+    let app = getApps().find(item => item.name === '[DEFAULT]');
+    if (!app) {
       const serviceAccount = serviceAccountJson
         ? JSON.parse(serviceAccountJson)
         : JSON.parse(fs.readFileSync(serviceAccountPath, 'utf8'));
-      admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount),
+      app = initializeApp({
+        credential: cert(serviceAccount),
       });
     }
-    _firebaseAdmin = admin;
-    return admin;
+    _firebaseAdmin = getMessaging(app);
+    return _firebaseAdmin;
   } catch (err) {
     console.error('❌ Firebase admin init failed:', err.message);
     return null;
@@ -195,7 +197,7 @@ const sendFcmToToken = async (fcmToken, title, body, data = {}) => {
       Object.entries(data).map(([k, v]) => [k, String(v)])
     );
 
-    await admin.messaging().send({
+    await admin.send({
       token: normalizeToken(fcmToken),
       notification: { title, body },
       android: {
