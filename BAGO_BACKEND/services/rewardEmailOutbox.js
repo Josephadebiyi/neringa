@@ -1,3 +1,4 @@
+import { brandedWelcomeCreditHtml } from './rewardEmailTemplate.js';
 import { randomUUID } from 'node:crypto';
 import { query } from '../lib/postgres/db.js';
 import { resend } from './resendClient.js';
@@ -8,6 +9,7 @@ export function welcomeCreditEmail(entry, campaign) {
   const expiry = entry.expires_at ? ` Use by ${new Date(entry.expires_at).toISOString().slice(0,10)}.` : '';
   return {
     subject: `Your Bago welcome bonus is here: ${amount}`,
+    html: brandedWelcomeCreditHtml(entry),
     body: `Welcome to Bago! 🎉\n\nWe've added ${amount} in shipping credit to your account. Choose Shipping credits at checkout to use it toward eligible Bago service fees.${expiry}\n\nThis bonus is not cash and cannot be withdrawn.\n\nWelcome aboard,\nThe Bago Team`,
   };
 }
@@ -18,8 +20,8 @@ export async function enqueueWelcomeCreditEmail(client, entry, campaign, userId)
   const profile = (await client.query('SELECT email FROM public.profiles WHERE id = $1', [userId])).rows[0];
   if (!profile?.email) throw new Error('Welcome credit recipient email is missing.');
   const message = welcomeCreditEmail(entry, campaign);
-  await client.query(`INSERT INTO public.reward_email_outbox (idempotency_key,recipient,subject,body)
-    VALUES ($1,$2,$3,$4) ON CONFLICT (idempotency_key) DO NOTHING`, [`welcome-credit:${entry.id}`, profile.email, message.subject, message.body]);
+  await client.query(`INSERT INTO public.reward_email_outbox (idempotency_key,recipient,subject,body,body_html)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (idempotency_key) DO NOTHING`, [`welcome-credit:${entry.id}`, profile.email, message.subject, message.body, message.html]);
 }
 
 // One email per user, campaign and paused bonus type; never mention funding.
@@ -44,7 +46,7 @@ export async function dispatchRewardEmails() {
   for (const email of due.rows) {
     try {
       if (!resend) throw Error('Email is not configured.');
-      const response = await resend.emails.send({from: process.env.RESEND_FROM || 'Bago <no-reply@sendwithbago.com>', to: email.recipient, subject: email.subject, text: email.body}, {idempotencyKey: email.idempotency_key});
+      const response = await resend.emails.send({from: process.env.RESEND_FROM || 'Bago <no-reply@sendwithbago.com>', to: email.recipient, subject: email.subject, text: email.body, ...(email.body_html ? {html:email.body_html} : {})}, {idempotencyKey: email.idempotency_key});
       if (response?.error || !response?.data?.id) throw Error('Email provider did not confirm acceptance.');
       await query("UPDATE public.reward_email_outbox SET status = 'sent', sent_at = now(), lease_until = NULL WHERE id = $1 AND claim_token = $2", [email.id, token]);
     } catch {

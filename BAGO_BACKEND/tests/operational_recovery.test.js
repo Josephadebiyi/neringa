@@ -52,11 +52,28 @@ it('bonus email is short and shows actual converted credit, expiry and withdrawa
   expect(email.body.split(/\s+/).length).toBeLessThan(80);
   expect(email.body).not.toContain('NGN 2000');
 });
+it('brands the welcome email with the supplied banner and keeps amounts safely escaped', async () => {
+  const {brandedWelcomeCreditHtml}=await import('../services/rewardEmailTemplate.js');
+  const html=brandedWelcomeCreditHtml({amount:1.25,currency:'EUR',expires_at:'2027-01-01'});
+  expect(html).toContain('EUR 1.25');
+  expect(html).toContain('/email-assets/refer-friends-1500.png');
+  expect(html).toContain('dashboard?tab=referral');
+  expect(html).not.toContain('SAMPLE PREVIEW');
+  expect(html).not.toMatch(/budget|2000000|1000000/i);
+  expect(brandedWelcomeCreditHtml({amount:1,currency:'<script>'})).not.toContain('<script>');
+  expect(brandedWelcomeCreditHtml({amount:2000,currency:'NGN'},{sample:true})).toContain('no credit has been added');
+});
+it('sends the persisted branded HTML together with its text fallback', async()=>{
+  m.query.mockResolvedValueOnce({rows:[{id:'email',idempotency_key:'welcome-credit:email',recipient:'person@example.test',subject:'Welcome',body:'Text fallback',body_html:'<p>Branded</p>',attempts:1}]}).mockResolvedValue({rows:[]});
+  await dispatchRewardEmails();
+  expect(m.send.mock.calls[0][0]).toMatchObject({text:'Text fallback',html:'<p>Branded</p>'});
+});
 it('enqueues the email transactionally and only once per granted credit', async () => {
   const client = {query:vi.fn().mockResolvedValueOnce({rows:[{email:'person@example.test'}]}).mockResolvedValue({rows:[]})};
   await enqueueWelcomeCreditEmail(client,{id:'credit',amount:2000,currency:'NGN'}, {currency:'NGN',welcome_credit:2000}, 'user');
   expect(client.query.mock.calls[1][1][0]).toBe('welcome-credit:credit');
   expect(client.query.mock.calls[1][0]).toContain('ON CONFLICT (idempotency_key) DO NOTHING');
+  expect(client.query.mock.calls[1][1][4]).toContain('refer-friends-1500.png');
 });
 it('escalates undeliverable bonus emails after bounded retries', async () => {
   m.query.mockResolvedValueOnce({rows:[{id:'email',attempts:6}]}).mockResolvedValue({rows:[]});

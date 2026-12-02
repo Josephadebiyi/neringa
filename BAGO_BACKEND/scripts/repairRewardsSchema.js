@@ -9,7 +9,7 @@ try {
  await client.query("SET lock_timeout='10s'");
  await client.query("SET statement_timeout='60s'");
  await client.query("SELECT pg_advisory_lock(hashtext('bago-rewards-schema-repair'))");
- for(const name of ['20261202_rewards_campaign_limits.sql','20261202_z_africa_rewards_launch.sql']) {
+ for(const name of ['20261202_rewards_campaign_limits.sql','20261202_z_africa_rewards_launch.sql','20261202_z_reward_email_html.sql']) {
   try {await client.query(await readFile(new URL(`../migrations/${name}`,import.meta.url),'utf8'));console.log(`Applied: ${name}`);}
   catch(error){await client.query('ROLLBACK');throw error;}
  }

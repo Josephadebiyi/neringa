@@ -259,7 +259,7 @@ async function runMigrations() {
   // Reliability tables are mandatory: do not serve traffic with a broken
   // alert queue. Older migration failures remain visible to operators.
   await pgQuery('SELECT id FROM public.operational_incidents LIMIT 0');
-  await pgQuery('SELECT id FROM public.reward_email_outbox LIMIT 0');
+  await pgQuery('SELECT id,body_html FROM public.reward_email_outbox LIMIT 0');
   await pgQuery('SELECT first_kyc_approved_at FROM public.profiles LIMIT 0');
   await pgQuery('SELECT welcome_budget_total,referral_budget_total,welcome_max_users,eligible_kyc_from FROM public.reward_campaigns LIMIT 0');
   await pgQuery('SELECT id FROM public.shipment_reviews LIMIT 0');
@@ -1262,6 +1262,7 @@ app.get('/', async (req, res) => {
   res.json({ success: true, message: "Bago API is running", version: "1.0.0" });
 });
 
+app.use('/email-assets', express.static(path.join(__dirname, 'public/email-assets'), {maxAge:'7d',index:false}));
 app.use(express.static(path.join(__dirname, '../BAGO_WEBAPP/public'), {
   index: false,
   maxAge: '1d',
