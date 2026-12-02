@@ -30,7 +30,7 @@ vi.mock('../Auth/AdminAuthentication.js', () => ({
   adminAuthenticated: (req, res, next) => {
     const role = req.get('x-test-admin');
     if (!role) return res.status(401).json({ success: false });
-    req.admin = { id: crypto.randomUUID(), role, permissions: role === 'super' ? ['settings.manage', 'promos.manage'] : [] };
+    req.admin = { id: crypto.randomUUID(), role, permissions: role === 'super' ? ['settings.manage', 'promos.manage', 'finance.withdrawals.manage'] : [] };
     return next();
   },
 }));
@@ -61,7 +61,7 @@ d('Bago 2.0 routes', () => {
   });
   afterAll(async () => { server?.close(); await pool?.end(); });
   beforeEach(async () => {
-    await q(`TRUNCATE public.vehicles, public.partner_presence, public.link_events, public.profiles CASCADE`);
+    await q(`TRUNCATE public.reward_credit_entries, public.referral_milestone_rewards, public.checkout_fundings, public.wallet_accounts, public.wallet_transactions, public.vehicles, public.partner_presence, public.link_events, public.profiles CASCADE`);
     await q(`UPDATE public.feature_flags SET enabled = FALSE`);
     await q(`DELETE FROM public.feature_flags WHERE country_code <> '*'`);
     flags.__resetFeatureFlagCache();
@@ -83,6 +83,61 @@ d('Bago 2.0 routes', () => {
     expect((await call('/api/bago/v2/places/autocomplete?input=Getafe')).status).toBe(200);
     expect((await call('/api/bago/v2/places/details?placeId=test')).status).toBe(200);
     expect((await call('/api/bago/v2/vehicles')).status).toBe(401);
+  });
+
+  it('protects reward monitoring and rejects invalid or missing users', async () => {
+    const path = '/api/Adminbaggo/v2/rewards-monitoring';
+    expect((await call(path)).status).toBe(401);
+    expect((await call(path, {admin:'support'})).status).toBe(403);
+    expect((await call(`${path}/users/not-a-uuid`, {admin:'super'})).status).toBe(400);
+    expect((await call(`${path}/users/${crypto.randomUUID()}`, {admin:'super'})).status).toBe(404);
+  });
+
+  it('reports real credit balances separately by currency, excluding expired and used grants', async () => {
+    const id = await user();
+    await q(`INSERT INTO public.reward_credit_entries(user_id,kind,amount,remaining,currency,status,expires_at,idempotency_key) VALUES
+      ($1,'welcome_credit',2,1.25,'EUR','available',now()+interval '1 day','monitor:welcome'),
+      ($1,'welcome_credit',2000,2000,'NGN','available',now()-interval '1 day','monitor:expired'),
+      ($1,'promo_credit',5,0,'EUR','used',NULL,'monitor:promo'),
+      ($1,'redemption',-6,0,'EUR','used',NULL,'monitor:redeem'),
+      ($1,'redemption_reversal',0.25,0,'EUR','used',NULL,'monitor:refund')`, [id]);
+    await q(`INSERT INTO public.wallet_accounts(user_id,available_balance,escrow_balance,currency) VALUES($1,9,3,'EUR')`, [id]);
+    const path = '/api/Adminbaggo/v2/rewards-monitoring';
+    const res = await call(`${path}/users/${id}`, {admin:'super'});
+    expect(res.status).toBe(200);
+    expect(res.body.data.credits.find(r=>r.currency==='EUR')).toMatchObject({available:'1.25',welcome_remaining:'1.25',issued:'7.00',redeemed:'6.00',restored:'0.25'});
+    expect(Number(res.body.data.credits.find(r=>r.currency==='NGN').available)).toBe(0);
+    expect(res.body.data.wallet[0]).toMatchObject({currency:'EUR'});
+    expect(Number(res.body.data.wallet[0].available_balance)).toBe(9);
+    expect(res.body.data.entries).toHaveLength(5);
+    expect((await call(path, {admin:'super'})).body.data.credits).toHaveLength(2);
+  });
+
+  it('separates referral cash statuses from cash balance and retains checkout funding states', async () => {
+    const id=await user(), friend=await user();
+    const campaign=(await q(`INSERT INTO public.reward_campaigns(name,country_code,currency,status,budget_total) VALUES('Monitor test','NG','NGN','draft',10000) RETURNING id`))[0].id;
+    await q(`UPDATE public.profiles SET referred_by=$1 WHERE id=$2`,[id,friend]);
+    await q(`INSERT INTO public.referral_milestone_rewards(campaign_id,referrer_id,referred_id,milestone_key,amount,currency,status) VALUES
+      ($1,$2,$3,'activity',1,'EUR','available'),($1,$2,$3,'spend',0.5,'EUR','pending'),($1,$2,$3,'review',500,'NGN','held_for_review')`,[campaign,id,friend]);
+    await q(`INSERT INTO public.checkout_fundings(checkout_ref,user_id,trip_id,package_id,traveler_id,currency,total_amount,credit_amount,provider,quote,status,expires_at)
+      SELECT 'monitor:'||s,$1,gen_random_uuid(),gen_random_uuid(),$2,'EUR',1,1,'bago_wallet','{}',s,now()+interval '1 hour' FROM unnest(ARRAY['held','consumed','refunded']) s`,[id,friend]);
+    const res=await call(`/api/Adminbaggo/v2/rewards-monitoring/users/${id}`,{admin:'super'});
+    expect(res.status).toBe(200);
+    expect(res.body.data.referrals).toHaveLength(3);
+    expect(res.body.data.referrals.find(r=>r.status==='available')).toMatchObject({currency:'EUR',amount:'1.00'});
+    expect(res.body.data.checkouts.map(r=>r.status).sort()).toEqual(['consumed','held','refunded']);
+    expect(res.body.data.wallet).toEqual([]);
+    expect(res.body.data.friends.map(r=>r.id)).toEqual([friend]);
+  });
+
+  it('searches and paginates users without interpreting wildcards', async () => {
+    const id = await user();
+    await q(`UPDATE public.profiles SET email='reward%literal@example.test', referral_code='REFSAFE' WHERE id=$1`, [id]);
+    const path='/api/Adminbaggo/v2/rewards-monitoring/users';
+    expect((await call(`${path}?search=REFSAFE`, {admin:'super'})).body.data.users.map(u=>u.id)).toEqual([id]);
+    expect((await call(`${path}?search=missing%25`, {admin:'super'})).body.data.users).toEqual([]);
+    expect((await call(`${path}?search=%25literal`, {admin:'super'})).body.data.total).toBe(1);
+    expect((await call(`${path}?page=-4`, {admin:'super'})).body.data.page).toBe(1);
   });
 
   it('hides every feature until its flag is on', async () => {

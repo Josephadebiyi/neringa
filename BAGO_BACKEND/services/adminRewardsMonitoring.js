@@ -1,0 +1,47 @@
+import { query } from '../lib/postgres/db.js';
+
+// Keep every currency separate: these are ledger amounts, never display-only FX.
+export async function rewardBalances(userId = null) {
+  const credits = await query(`SELECT currency,
+    COALESCE(SUM(amount) FILTER (WHERE amount > 0 AND kind NOT IN ('redemption_reversal')),0) AS issued,
+    COALESCE(SUM(amount) FILTER (WHERE kind = 'welcome_credit'),0) AS welcome_issued,
+    COALESCE(SUM(remaining) FILTER (WHERE kind = 'welcome_credit' AND status = 'available' AND (expires_at IS NULL OR expires_at > now())),0) AS welcome_remaining,
+    COALESCE(SUM(remaining) FILTER (WHERE amount > 0 AND status = 'available' AND (expires_at IS NULL OR expires_at > now())),0) AS available,
+    COALESCE(-SUM(amount) FILTER (WHERE kind = 'redemption'),0) AS redeemed,
+    COALESCE(SUM(amount) FILTER (WHERE kind = 'redemption_reversal'),0) AS restored,
+    COALESCE(-SUM(amount) FILTER (WHERE kind = 'expiry'),0) AS expired
+    FROM public.reward_credit_entries WHERE ($1::uuid IS NULL OR user_id = $1) GROUP BY currency ORDER BY currency`, [userId]);
+  const referrals = await query(`SELECT currency, status, COUNT(*)::int AS count, SUM(amount) AS amount
+    FROM public.referral_milestone_rewards WHERE ($1::uuid IS NULL OR referrer_id = $1)
+    GROUP BY currency, status ORDER BY currency, status`, [userId]);
+  return { credits: credits.rows, referrals: referrals.rows };
+}
+
+export async function rewardUsers({ search = '', page = 1 } = {}) {
+  search = String(search).trim().slice(0, 120);
+  page = Math.max(1, Math.min(100000, Math.floor(Number(page) || 1)));
+  // Literal substring matching; user input cannot introduce wildcard scans.
+  const needle = search.replace(/[\\%_]/g, '\\$&');
+  const result = await query(`SELECT p.id, p.first_name, p.last_name, p.email, p.kyc_status, p.referral_code,
+      w.currency AS wallet_currency, w.available_balance AS wallet_available, w.escrow_balance AS wallet_escrow,
+      COUNT(*) OVER()::int AS total
+    FROM public.profiles p LEFT JOIN public.wallet_accounts w ON w.user_id = p.id
+    WHERE ($1 = '' OR concat_ws(' ',p.first_name,p.last_name,p.email,p.referral_code) ILIKE '%' || $1 || '%')
+    ORDER BY p.created_at DESC, p.id LIMIT 25 OFFSET $2`, [needle, (page - 1) * 25]);
+  return { users: result.rows, page, pageSize: 25, total: result.rows[0]?.total || 0 };
+}
+
+export async function rewardUserDetail(id) {
+  const profile = await query(`SELECT id, first_name, last_name, email, kyc_status, referral_code FROM public.profiles WHERE id=$1`, [id]);
+  if (!profile.rows.length) throw Object.assign(new Error('User not found.'), { statusCode: 404 });
+  const [balances, wallet, entries, checkouts, referrals, transactions] = await Promise.all([
+    rewardBalances(id),
+    query('SELECT currency, available_balance, escrow_balance FROM public.wallet_accounts WHERE user_id=$1', [id]),
+    query('SELECT id, kind, amount, remaining, currency, status, request_id, expires_at, created_at FROM public.reward_credit_entries WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200', [id]),
+    query(`SELECT checkout_ref, request_id, currency, total_amount, credit_amount, wallet_amount, charge_amount, status, created_at FROM public.checkout_fundings WHERE user_id=$1 AND credit_amount>0 ORDER BY created_at DESC, id LIMIT 200`, [id]),
+    query(`SELECT r.id, r.referred_id, p.first_name, p.last_name, p.email, r.milestone_key, r.amount, r.currency, r.status, r.trigger_request_id, r.created_at FROM public.referral_milestone_rewards r LEFT JOIN public.profiles p ON p.id=r.referred_id WHERE r.referrer_id=$1 ORDER BY r.created_at DESC, r.id LIMIT 200`, [id]),
+    query(`SELECT id, type, amount, currency, status, description, request_id, created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]),
+  ]);
+  const friends = await query(`SELECT id, first_name, last_name, email, kyc_status, created_at FROM public.profiles WHERE referred_by=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]);
+  return { user: profile.rows[0], ...balances, wallet: wallet.rows, entries: entries.rows, checkouts: checkouts.rows, referrals: referrals.rows, friends: friends.rows, transactions: transactions.rows, ledgerLimit: 200 };
+}

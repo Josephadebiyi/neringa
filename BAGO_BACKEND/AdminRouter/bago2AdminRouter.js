@@ -12,6 +12,8 @@ import { placesUsageToday } from '../services/placesProxy.js';
 import { toCountryCode } from '../services/countryCodes.js';
 import { query } from '../lib/postgres/db.js';
 
+import { rewardBalances, rewardUsers, rewardUserDetail } from '../services/adminRewardsMonitoring.js';
+
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const adminId = (req) => req.admin?.id || null;
@@ -28,6 +30,9 @@ const handle = (fn) => async (req, res) => {
 };
 
 router.use(adminAuthenticated);
+router.get('/rewards-monitoring', can('finance.withdrawals.manage'), handle(() => rewardBalances()));
+router.get('/rewards-monitoring/users', can('finance.withdrawals.manage'), handle(req => rewardUsers(req.query)));
+router.get('/rewards-monitoring/users/:id', can('finance.withdrawals.manage'), handle(req => rewardUserDetail(req.params.id)));
 router.get('/incidents', can('settings.manage'), handle((req) => {
   const status = req.query.status || 'open';
   if (!['open', 'acknowledged', 'resolved', 'all'].includes(status)) throw Object.assign(new Error('Invalid status.'), { statusCode: 400 });
