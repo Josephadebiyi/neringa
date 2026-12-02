@@ -47,9 +47,13 @@ describe('Geoapify address provider', () => {
     await expect(service.placeDetails({ placeId: 'https://example.com/key' })).rejects.toMatchObject({ statusCode: 400 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it('blocks unconfigured calls and daily cap exhaustion', async () => {
+  it('uses Photon when a paid key is missing while still enforcing daily caps', async () => {
     vi.stubEnv('GEOAPIFY_API_KEY', '');
-    await expect(service.autocomplete({ input: 'Madrid' })).rejects.toMatchObject({ statusCode: 503 });
+    vi.stubEnv('PHOTON_BASE_URL','https://photon.example/');
+    const result=await service.autocomplete({input:'Madrid'});
+    expect(result.provider).toBe('photon');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockClear();
     vi.stubEnv('GEOAPIFY_API_KEY', 'test');
     vi.stubEnv('ADDRESS_SEARCH_DAILY_CAP', '0');
     await expect(service.autocomplete({ input: 'Madrid' })).rejects.toMatchObject({ statusCode: 429 });

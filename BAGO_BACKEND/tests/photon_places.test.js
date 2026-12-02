@@ -51,6 +51,21 @@ describe('key-free Photon search', () => {
     await service.autocomplete({ input: 'Lagos' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  it('falls back from failed paid lookup and resolves the signed fallback result', async()=>{
+    vi.stubEnv('ADDRESS_SEARCH_PROVIDER','geoapify');
+    vi.stubEnv('GEOAPIFY_API_KEY','fake-test-key');
+    fetchMock.mockResolvedValueOnce({ok:false,status:403});
+    const result=await service.autocomplete({input:'Lagos'});
+    expect(result.provider).toBe('photon');
+    expect((await service.placeDetails({placeId:result.suggestions[0].placeId})).countryCode).toBe('NG');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('does not bypass provider rate limits by switching to the public provider',async()=>{
+    vi.stubEnv('ADDRESS_SEARCH_PROVIDER','geoapify');vi.stubEnv('GEOAPIFY_API_KEY','fake-test-key');
+    fetchMock.mockResolvedValueOnce({ok:false,status:429});
+    await expect(service.autocomplete({input:'Lagos'})).rejects.toMatchObject({statusCode:429});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it('enforces the daily ceiling before requesting public services', async () => {
     vi.stubEnv('ADDRESS_SEARCH_DAILY_CAP', '0');
     await expect(service.autocomplete({ input: 'Lagos' })).rejects.toMatchObject({ statusCode: 429 });
