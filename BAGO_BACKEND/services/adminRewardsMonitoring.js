@@ -1,5 +1,5 @@
 import { query } from '../lib/postgres/db.js';
-import { getActiveCampaign, getCampaignBudget } from './rewardsEngine.js';
+import { getActiveCampaign, getCampaignBudget, kycWithinCampaign, listCampaigns } from './rewardsEngine.js';
 import { isFeatureEnabled } from './featureFlags.js';
 import { toCountryCode } from './countryCodes.js';
 
@@ -17,7 +17,7 @@ export async function rewardBalances(userId = null) {
   const referrals = await query(`SELECT currency, status, COUNT(*)::int AS count, SUM(amount) AS amount
     FROM public.referral_milestone_rewards WHERE ($1::uuid IS NULL OR referrer_id = $1)
     GROUP BY currency, status ORDER BY currency, status`, [userId]);
-  return { credits: credits.rows, referrals: referrals.rows };
+  return { credits: credits.rows, referrals: referrals.rows, ...(!userId ? { campaigns: await listCampaigns() } : {}) };
 }
 
 export async function rewardUsers({ search = '', page = 1 } = {}) {
@@ -36,7 +36,7 @@ export async function rewardUsers({ search = '', page = 1 } = {}) {
 }
 
 export async function rewardUserDetail(id) {
-  const profile = await query(`SELECT id, first_name, last_name, email, country, kyc_status, referral_code FROM public.profiles WHERE id=$1`, [id]);
+  const profile = await query(`SELECT id, first_name, last_name, email, country, kyc_status, first_kyc_approved_at, referral_code FROM public.profiles WHERE id=$1`, [id]);
   if (!profile.rows.length) throw Object.assign(new Error('User not found.'), { statusCode: 404 });
   const [balances, wallet, entries, checkouts, referrals, transactions] = await Promise.all([
     rewardBalances(id),
@@ -54,10 +54,13 @@ export async function rewardUserDetail(id) {
     const campaign = await getActiveCampaign({ query }, country);
     if (!(await isFeatureEnabled('rewards_v2', { country }))) welcomeStatus = 'Not granted: rewards are disabled for this market.';
     else if (!campaign) welcomeStatus = 'Not granted: no active reward campaign covers this user’s market.';
+    else if (!kycWithinCampaign(campaign,profile.rows[0])) welcomeStatus = 'Not eligible: first KYC approval predates the campaign cutoff or its original approval date is unavailable.';
     else if (Number(campaign.welcome_credit) <= 0) welcomeStatus = 'Not granted: the active campaign has no welcome credit amount.';
     else {
       const budget = await getCampaignBudget({ query }, campaign.id);
-      welcomeStatus = budget.available < Number(campaign.welcome_credit)
+      welcomeStatus = budget.welcome.maxRecipients != null && budget.welcome.recipients >= budget.welcome.maxRecipients
+        ? 'Not granted: the welcome campaign has reached its recipient limit.'
+        : Math.min(budget.available,budget.welcome.available ?? budget.available) < Number(campaign.welcome_credit)
         ? 'Not granted: the active campaign has insufficient uncommitted budget.'
         : 'No welcome grant recorded despite approved KYC and an active funded campaign. Review KYC processing and exchange-rate incidents; no credit has been added by this read-only screen.';
     }

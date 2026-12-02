@@ -81,7 +81,10 @@ async function rateBetween(from, to) {
 export async function getCampaignBudget(db, campaignId) {
   const result = await db.query(
     `SELECT
-       c.budget_total,
+       c.budget_total,c.welcome_budget_total,c.referral_budget_total,c.welcome_max_users,
+       COALESCE(SUM(r.amount) FILTER (WHERE r.kind='welcome_credit' AND r.status IN ('reserved','spent')),0) AS welcome_committed,
+       COALESCE(SUM(r.amount) FILTER (WHERE r.kind='referral_cash' AND r.status IN ('reserved','spent')),0) AS referral_committed,
+       COUNT(DISTINCT r.user_id) FILTER (WHERE r.kind='welcome_credit')::int AS welcome_users,
        COALESCE(SUM(r.amount) FILTER (WHERE r.status = 'reserved'), 0) AS reserved,
        COALESCE(SUM(r.spent)  FILTER (WHERE r.status IN ('reserved','spent')), 0) AS spent,
        COALESCE(SUM(r.amount) FILTER (WHERE r.status IN ('reserved','spent')), 0) AS committed
@@ -96,6 +99,8 @@ export async function getCampaignBudget(db, campaignId) {
   const total = Number(row.budget_total);
   const committed = Number(row.committed);
   return {
+    welcome: { limit: row.welcome_budget_total == null ? null : Number(row.welcome_budget_total), committed: Number(row.welcome_committed), available: row.welcome_budget_total == null ? null : round2(Math.max(0,Number(row.welcome_budget_total)-Number(row.welcome_committed))), recipients: row.welcome_users, maxRecipients: row.welcome_max_users },
+    referral: { limit: row.referral_budget_total == null ? null : Number(row.referral_budget_total), committed: Number(row.referral_committed), available: row.referral_budget_total == null ? null : round2(Math.max(0,Number(row.referral_budget_total)-Number(row.referral_committed))) },
     total,
     committed,
     reserved: Number(row.reserved),
@@ -119,6 +124,15 @@ async function reserveBudget(client, campaign, { userId, kind, amount, key }) {
 
   const budget = await getCampaignBudget(client, campaign.id);
   if (!budget || amount > budget.available + 1e-9) return { reservation: null, alreadyExisted: false };
+
+  const bucket = kind === 'welcome_credit' ? 'welcome_credit' : kind === 'referral_cash' ? 'referral_cash' : null;
+  const cap = bucket === 'welcome_credit' ? campaign.welcome_budget_total : bucket === 'referral_cash' ? campaign.referral_budget_total : null;
+  if (bucket && (cap != null || (bucket === 'welcome_credit' && campaign.welcome_max_users != null))) {
+    const usage = (await client.query(`SELECT COALESCE(SUM(amount) FILTER (WHERE status IN ('reserved','spent')),0) AS committed,
+      COUNT(DISTINCT user_id)::int AS users FROM public.campaign_reservations WHERE campaign_id=$1 AND kind=$2`, [campaign.id,bucket])).rows[0];
+    if ((cap != null && Number(usage.committed)+amount > Number(cap)+1e-9) ||
+        (bucket === 'welcome_credit' && campaign.welcome_max_users != null && usage.users >= campaign.welcome_max_users)) return {reservation:null,alreadyExisted:false};
+  }
 
   const inserted = await client.query(
     `INSERT INTO public.campaign_reservations (campaign_id, user_id, kind, amount, idempotency_key)
@@ -345,6 +359,12 @@ export async function expireCredits() {
 // ---------------------------------------------------------------------------
 
 /** Called once KYC is approved. Grants the welcome shipping credit. */
+export function kycWithinCampaign(campaign, profile) {
+  if (!campaign.eligible_kyc_from) return true;
+  const first = profile?.first_kyc_approved_at && new Date(profile.first_kyc_approved_at).getTime();
+  return Number.isFinite(first) && first >= new Date(campaign.eligible_kyc_from).getTime();
+}
+
 export async function onKycApproved(userId) {
   const country = await userCountryCode({ query }, userId);
   if (!(await isFeatureEnabled('rewards_v2', { country }))) return { skipped: 'disabled' };
@@ -352,8 +372,9 @@ export async function onKycApproved(userId) {
   return withTransaction(async (client) => {
     const campaign = await getActiveCampaign(client, country, { lock: true });
     if (!campaign) return { skipped: 'no_campaign' };
-    const profile = await client.query('SELECT kyc_status FROM public.profiles WHERE id = $1', [userId]);
+    const profile = await client.query('SELECT kyc_status, first_kyc_approved_at FROM public.profiles WHERE id = $1', [userId]);
     if (profile.rows[0]?.kyc_status !== 'approved') return { skipped: 'not_approved' };
+    if (!kycWithinCampaign(campaign, profile.rows[0])) return {skipped:'kyc_before_campaign_cutoff'};
     const welcome = await grantCredit(client, campaign, {
       userId,
       kind: 'welcome_credit',
@@ -381,9 +402,9 @@ async function completedPartnerCharges(client, senderId, excludeTravelerId, curr
 }
 
 async function grantReferralMilestones(client, campaign, referredId, requestId = null) {
-  const profile = (await client.query('SELECT referred_by, kyc_status FROM public.profiles WHERE id = $1', [referredId])).rows[0];
+  const profile = (await client.query('SELECT referred_by, kyc_status, first_kyc_approved_at FROM public.profiles WHERE id = $1', [referredId])).rows[0];
   const referrerId = profile?.referred_by;
-  if (!referrerId || referrerId === referredId) return [];
+  if (!referrerId || referrerId === referredId || !kycWithinCampaign(campaign,profile)) return [];
   const referrer = await client.query('SELECT kyc_status FROM public.profiles WHERE id = $1', [referrerId]);
   const charges = await completedPartnerCharges(client, referredId, referrerId, campaign.currency);
   // A consumed funding is linked only after payment verification. Refunds,
@@ -597,7 +618,7 @@ export async function getRewardsSummary(userId) {
   const country = await userCountryCode(db, userId);
   const enabled = await isFeatureEnabled('rewards_v2', { country });
   const campaign = enabled ? await getActiveCampaign(db, country) : null;
-  const profile = await queryOne('SELECT kyc_status FROM public.profiles WHERE id = $1', [userId]);
+  const profile = await queryOne('SELECT kyc_status, first_kyc_approved_at FROM public.profiles WHERE id = $1', [userId]);
 
   const credits = await query(
     `SELECT currency,
@@ -626,9 +647,9 @@ export async function getRewardsSummary(userId) {
     [userId],
   );
   const shown = campaign
-    ? await campaignInCurrency(campaign, await userRewardCurrency(db, userId, campaign.currency))
+    ? await publicCampaignProgram(campaign, await userRewardCurrency(db, userId, campaign.currency))
     : null;
-  const pendingWelcome = campaign && !welcomeGranted && profile?.kyc_status !== 'approved'
+  const pendingWelcome = campaign && !shown?.welcomePaused && (!profile?.first_kyc_approved_at || kycWithinCampaign(campaign,profile)) && !welcomeGranted && profile?.kyc_status !== 'approved'
     ? { amount: shown.welcomeCredit, currency: shown.currency, condition: 'Complete identity verification (KYC)' }
     : null;
 
@@ -695,13 +716,31 @@ export async function campaignInCurrency(campaign, currency) {
   };
 }
 
+// Public status deliberately omits campaign funding and recipient counts.
+async function publicCampaignProgram(campaign, currency) {
+  const shown=await campaignInCurrency(campaign,currency);
+  const budget=await getCampaignBudget({query},campaign.id);
+  const welcomeAvailable=Math.min(budget.available,budget.welcome.available ?? budget.available);
+  const referralAvailable=Math.min(budget.available,budget.referral.available ?? budget.available);
+  shown.welcomePaused=Number(campaign.welcome_credit)>0 && (welcomeAvailable < Number(campaign.welcome_credit) ||
+    (budget.welcome.maxRecipients != null && budget.welcome.recipients >= budget.welcome.maxRecipients));
+  const offered=shown.milestones;
+  shown.milestones=offered.filter(m=>m.originalCash <= referralAvailable);
+  shown.referralPaused=offered.length>0 && shown.milestones.length===0;
+  shown.referralPartiallyPaused=shown.milestones.length<offered.length && !shown.referralPaused;
+  shown.cashPerReferral=round2(shown.milestones.reduce((sum,m)=>sum+m.cash,0));
+  if(shown.welcomePaused)shown.welcomeCredit=0;
+  shown.statusMessage=shown.welcomePaused && shown.referralPaused ? 'Bonuses are currently paused. Rewards already earned remain available.' : null;
+  return shown;
+}
+
 /** The rewards programme for this user, in their currency, or null when off. */
 export async function getRewardsProgramFor(userId) {
   const country = await userCountryCode({ query }, userId);
   if (!(await isFeatureEnabled('rewards_v2', { country }))) return null;
   const campaign = await getActiveCampaign({ query }, country);
   if (!campaign) return null;
-  return campaignInCurrency(campaign, await userRewardCurrency({ query }, userId, campaign.currency));
+  return publicCampaignProgram(campaign, await userRewardCurrency({ query }, userId, campaign.currency));
 }
 
 const MILESTONE_LABELS = {
@@ -717,7 +756,7 @@ export async function getReferralDashboard(userId) {
     ? await getActiveCampaign({ query }, country)
     : null;
   const shown = campaign
-    ? await campaignInCurrency(campaign, await userRewardCurrency({ query }, userId, campaign.currency))
+    ? await publicCampaignProgram(campaign, await userRewardCurrency({ query }, userId, campaign.currency))
     : null;
   const displayCurrency = shown?.currency || await userRewardCurrency({ query }, userId, 'USD');
   const milestones = shown?.milestones || [];
@@ -794,6 +833,7 @@ export async function getReferralDashboard(userId) {
 const CAMPAIGN_FIELDS = [
   'name', 'country_code', 'currency', 'status', 'starts_at', 'ends_at', 'budget_total', 'welcome_credit',
   'first_shipment_credit', 'cashback_percent', 'cashback_max', 'cashback_min_shipment', 'credit_expiry_days',
+  'welcome_budget_total', 'referral_budget_total', 'welcome_max_users', 'eligible_kyc_from',
   'max_redemption_fee_share', 'referral_milestones', 'referral_cash_hold_days', 'terms_url', 'extra_countries',
 ];
 
@@ -864,6 +904,12 @@ export async function updateCampaign(id, input) {
         throw new RewardError(
           `Budget cannot go below what is already committed (${budget.committed}).`, 'BUDGET_BELOW_COMMITTED', 409,
         );
+      }
+    }
+    for (const [field,kind] of [['welcome_budget_total','welcome_credit'],['referral_budget_total','referral_cash']]) {
+      if (c[field] != null) {
+        const used=(await client.query("SELECT COALESCE(SUM(amount),0) AS committed FROM public.campaign_reservations WHERE campaign_id=$1 AND kind=$2 AND status IN ('reserved','spent')",[id,kind])).rows[0];
+        if(Number(c[field]) < Number(used.committed)) throw new RewardError('Bucket budget cannot go below committed rewards.','BUDGET_BELOW_COMMITTED',409);
       }
     }
     const fields = Object.keys(c);

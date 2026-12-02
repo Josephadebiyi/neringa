@@ -5,14 +5,14 @@ import { getPostgresPool } from '../lib/supabase/client.js';
 import { toCountryCode } from '../services/countryCodes.js';
 
 export async function diagnoseWelcomeCredit(client, email) {
-  const profile = (await client.query(`SELECT id, email, country, kyc_status FROM public.profiles WHERE lower(email)=lower($1) LIMIT 2`, [email])).rows;
+  const profile = (await client.query(`SELECT id, email, country, kyc_status, first_kyc_approved_at FROM public.profiles WHERE lower(email)=lower($1) LIMIT 2`, [email])).rows;
   if (profile.length !== 1) return { result: profile.length ? 'Multiple matching profiles; investigate account records.' : 'Account not found.' };
   const user = profile[0];
   const country = toCountryCode(user.country);
   const credits = (await client.query(`SELECT id, kind, amount, remaining, currency, status, expires_at, created_at FROM public.reward_credit_entries WHERE user_id=$1 AND kind='welcome_credit' ORDER BY created_at DESC`, [user.id])).rows;
   const emails = (await client.query(`SELECT o.id, o.status, o.attempts, o.created_at, o.sent_at, o.next_attempt_at, o.lease_until, (lower(o.recipient)=lower($2)) AS recipient_matches_current_email FROM public.reward_email_outbox o JOIN public.reward_credit_entries e ON o.idempotency_key='welcome-credit:' || e.id::text WHERE e.user_id=$1 ORDER BY o.created_at DESC`, [user.id, user.email])).rows;
   const worker = (await client.query(`SELECT name,last_started_at,last_succeeded_at,last_failed_at,consecutive_failures FROM public.operational_job_health WHERE name='reward-email-delivery'`)).rows;
-  const campaigns = (await client.query(`SELECT c.id,c.name,c.status,c.currency,c.welcome_credit,c.budget_total,c.starts_at,c.ends_at,
+  const campaigns = (await client.query(`SELECT c.id,c.name,c.status,c.currency,c.welcome_credit,c.budget_total,c.welcome_budget_total,c.referral_budget_total,c.welcome_max_users,c.eligible_kyc_from,c.starts_at,c.ends_at,
       COALESCE((SELECT SUM(r.amount) FROM public.campaign_reservations r WHERE r.campaign_id=c.id AND r.status IN ('reserved','spent')),0) AS committed_budget
     FROM public.reward_campaigns c WHERE c.country_code=$1 OR $1=ANY(c.extra_countries) OR '*'=ANY(c.extra_countries) ORDER BY c.created_at DESC LIMIT 10`, [country])).rows;
   const flags = (await client.query(`SELECT key,country_code,enabled FROM public.feature_flags WHERE key='rewards_v2' AND country_code IN ('*',$1)`, [country])).rows;

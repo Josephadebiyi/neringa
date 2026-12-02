@@ -4,6 +4,7 @@
 //   BAGO_TEST_PG_URL=postgres://postgres@127.0.0.1:54329/bagotest npx vitest run tests/rewards_engine.pg.test.js
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
+import { readFile } from 'node:fs/promises';
 
 const PG_URL = process.env.BAGO_TEST_PG_URL;
 const pool = PG_URL ? new pg.Pool({ connectionString: PG_URL, max: 20 }) : null;
@@ -32,6 +33,7 @@ vi.mock('../services/currencyConverter.js', () => ({
     if (from === to) return amount;
     if (from === 'USD' && to === 'NGN') return amount * 1500;
     if (from === 'NGN' && to === 'USD') return amount / 1500;
+    if (from === 'NGN' && to === 'GHS') return amount / 150;
     throw new Error(`no test rate ${from}->${to}`);
   },
 }));
@@ -88,6 +90,79 @@ d('rewards engine (Postgres)', () => {
   beforeAll(async () => { await pool.query('select 1'); });
   afterAll(async () => { await pool?.end(); });
   beforeEach(async () => { await reset(); });
+
+  it('enforces separate welcome/referral pools without borrowing across them',async()=>{
+    await revisedCampaign();
+    await q(`UPDATE public.reward_campaigns SET budget_total=3500,welcome_budget_total=2000,referral_budget_total=1500,welcome_max_users=500`);
+    const referrer=await user(), friend=await user({referredBy:referrer}), another=await user();
+    expect((await engine.onKycApproved(friend)).granted).toBe(true);
+    await paidDelivery(friend);
+    await engine.onReferralActivity(friend);
+    const rewards=await q(`SELECT amount FROM public.referral_milestone_rewards`);
+    expect(rewards.reduce((n,r)=>n+Number(r.amount),0)).toBe(1500);
+    expect((await engine.onKycApproved(another)).granted).toBe(false);
+    const other=await user({referredBy:referrer});
+    await paidDelivery(other);await engine.onReferralActivity(other);
+    expect((await q(`SELECT * FROM public.referral_milestone_rewards`))).toHaveLength(2);
+  });
+
+  it('shows only pause status publicly, keeping funds and existing credits private',async()=>{
+    await revisedCampaign();
+    const id=await user();
+    await q(`UPDATE public.reward_campaigns SET welcome_budget_total=2000,referral_budget_total=0`);
+    await engine.onKycApproved(id);
+    const program=await engine.getRewardsProgramFor(id);
+    expect(program).toMatchObject({welcomePaused:true,referralPaused:true,welcomeCredit:0,cashPerReferral:0});
+    expect(program.milestones).toEqual([]);
+    expect(JSON.stringify(program)).not.toMatch(/budget|committed|recipients/i);
+    const summary=await engine.getRewardsSummary(id);
+    expect(Number(summary.credits[0].available)).toBe(2000);
+    expect(summary.pendingWelcome).toBeNull();
+    expect((await engine.getReferralDashboard(id)).program.welcomePaused).toBe(true);
+  });
+
+  it('allows at most 500 welcome recipients under concurrent grants',async()=>{
+    const c=(await q(`UPDATE public.reward_campaigns SET budget_total=2000000,welcome_budget_total=1000000,referral_budget_total=1000000,welcome_max_users=500 RETURNING id`))[0];
+    await q(`INSERT INTO public.campaign_reservations(campaign_id,user_id,kind,amount,idempotency_key)
+      SELECT $1,gen_random_uuid(),'welcome_credit',2000,'limit-fixture:'||n FROM generate_series(1,498) n`,[c.id]);
+    const people=await Promise.all([user(),user(),user(),user()]);
+    const grants=await Promise.all(people.map(id=>engine.onKycApproved(id)));
+    expect(grants.filter(r=>r.granted)).toHaveLength(2);
+    expect((await q(`SELECT COUNT(DISTINCT user_id)::int AS count,SUM(amount) AS total FROM public.campaign_reservations WHERE kind='welcome_credit'`))[0]).toMatchObject({count:500,total:'1000000.00'});
+  });
+
+  it('excludes earlier first approvals even after KYC is repeated',async()=>{
+    await q(`UPDATE public.reward_campaigns SET eligible_kyc_from='2026-11-29T23:00:00Z'`);
+    const old=(await q(`INSERT INTO public.profiles(country,email,kyc_status,kyc_verified_at) VALUES('NG','old@example.test','approved','2026-11-29T22:59:59Z') RETURNING id`))[0];
+    expect(await engine.onKycApproved(old.id)).toMatchObject({skipped:'kyc_before_campaign_cutoff'});
+    await q(`UPDATE public.profiles SET kyc_status='pending',kyc_verified_at=now() WHERE id=$1`,[old.id]);
+    await q(`UPDATE public.profiles SET kyc_status='approved',first_kyc_approved_at=now() WHERE id=$1`,[old.id]);
+    expect(await engine.onKycApproved(old.id)).toMatchObject({skipped:'kyc_before_campaign_cutoff'});
+    const fresh=(await q(`INSERT INTO public.profiles(country,email,kyc_status,kyc_verified_at) VALUES('NG','new@example.test','approved','2026-11-29T23:00:00Z') RETURNING id`))[0];
+    expect((await engine.onKycApproved(fresh.id)).granted).toBe(true);
+    expect((await q(`SELECT * FROM public.reward_email_outbox`))).toHaveLength(1);
+  });
+
+  it('launches all 54 African markets once and preserves later admin pauses',async()=>{
+    await q(`TRUNCATE public.referral_milestone_rewards,public.reward_email_outbox,public.reward_credit_entries,public.campaign_reservations,public.reward_campaigns CASCADE`);
+    const sql=await readFile(new URL('../migrations/20261202_z_africa_rewards_launch.sql',import.meta.url),'utf8');
+    try {
+      await q(sql);
+      const c=(await q(`SELECT * FROM public.reward_campaigns`))[0];
+      expect(c.extra_countries).toHaveLength(54);
+      expect(c).toMatchObject({welcome_budget_total:'1000000.00',referral_budget_total:'1000000.00',welcome_max_users:500});
+      const gh=(await q(`INSERT INTO public.profiles(country,email,kyc_status,preferred_currency) VALUES('Ghana','ghana@example.test','approved','GHS') RETURNING id`))[0];
+      flags.__resetFeatureFlagCache();
+      const grant=await engine.onKycApproved(gh.id);
+      expect(grant.granted).toBe(true);expect(grant.entry.currency).toBe('GHS');expect(Number(grant.entry.amount)).toBe(13.33);
+      expect(Number(grant.entry.metadata.campaignAmount)).toBe(2000);
+      await q(`UPDATE public.feature_flags SET enabled=false WHERE key='rewards_v2' AND country_code='GH'`);
+      await q(`UPDATE public.reward_campaigns SET status='paused' WHERE id=$1`,[c.id]);
+      await q(sql);
+      expect((await q(`SELECT status FROM public.reward_campaigns WHERE id=$1`,[c.id]))[0].status).toBe('paused');
+      expect((await q(`SELECT enabled FROM public.feature_flags WHERE key='rewards_v2' AND country_code='GH'`))[0].enabled).toBe(false);
+    } finally {await q(`DELETE FROM public.feature_flags WHERE key='rewards_v2' AND country_code<>'*'`);flags.__resetFeatureFlagCache();}
+  });
 
   it('pays nothing before KYC, then the welcome credit once', async () => {
     const id = await user({ kyc: 'not_started' });

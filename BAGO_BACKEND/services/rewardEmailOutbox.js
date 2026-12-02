@@ -5,15 +5,10 @@ import { retryDelayMs, reportIncident } from './operationalIncidents.js';
 
 export function welcomeCreditEmail(entry, campaign) {
   const amount = `${entry.currency} ${Number(entry.amount).toFixed(2)}`;
-  const base = `${campaign.currency} ${Number(campaign.welcome_credit).toFixed(2)}`;
-  const expiry = entry.expires_at ? new Date(entry.expires_at).toISOString().slice(0, 10) : 'No scheduled expiry';
+  const expiry = entry.expires_at ? ` Use by ${new Date(entry.expires_at).toISOString().slice(0,10)}.` : '';
   return {
-    subject: `Your Bago welcome shipping credit: ${amount}`,
-    body: `Your welcome shipping credit of ${amount} has been added to your Bago account after identity verification. Campaign base: ${base}.\n\n` +
-      `To use it, start a shipment and choose Shipping credits in the payment screen. Credits cover up to ${Number(campaign.max_redemption_fee_share || 0) * 100}% of Bago's service fee, subject to the eligible amount shown at checkout. They do not cover the full delivery charge. Pay any remainder with an available payment method.\n\n` +
-      `Expiry: ${expiry}. Shipping credit is promotional value, not cash. It cannot be withdrawn, transferred or exchanged for money. Eligibility, campaign limits and fraud checks apply. Converted credit is recorded at the grant exchange rate; currency previews may change. No cash payout is promised by registration.\n\n` +
-      `Referral cash is separate from shipping credits. Check Profile → Bago Rewards for the current milestones and converted amounts. Credit-only payments, cancellations, refunds, disputed transactions, self-referrals and abuse do not qualify for real-spend rewards. Cash rewards remain subject to verification and the holding period.\n\n` +
-      `Review your rewards and expiry in Profile → Bago Rewards. ${campaign.terms_url ? `Terms: ${campaign.terms_url}` : 'See the current campaign terms in the app.'} Contact support if the credited amount or eligibility looks incorrect.`,
+    subject: `Your Bago welcome bonus is here: ${amount}`,
+    body: `Welcome to Bago! 🎉\n\nWe've added ${amount} in shipping credit to your account. Choose Shipping credits at checkout to use it toward eligible Bago service fees.${expiry}\n\nThis bonus is not cash and cannot be withdrawn.\n\nWelcome aboard,\nThe Bago Team`,
   };
 }
 

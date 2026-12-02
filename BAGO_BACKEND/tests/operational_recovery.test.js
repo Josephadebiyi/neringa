@@ -46,9 +46,11 @@ it('marks notifications sent only when the email provider confirms acceptance', 
   expect(m.send.mock.calls[0][1].idempotencyKey).toBe('bago-incident-i-g');
   expect(m.query.mock.calls.some(([sql])=>sql.includes("notification_status = 'sent'"))).toBe(true);
 });
-it('bonus email explains converted amount, base, fee cap, expiry and cash restrictions', () => {
+it('bonus email is short and shows actual converted credit, expiry and withdrawal restriction', () => {
   const email = welcomeCreditEmail({amount:1.25,currency:'EUR',expires_at:'2027-01-01'}, {currency:'NGN',welcome_credit:2000,max_redemption_fee_share:0.5});
-  for (const text of ['EUR 1.25','NGN 2000.00','50%','2027-01-01','not cash','cannot be withdrawn','Credit-only']) expect(email.body).toContain(text);
+  for (const text of ['EUR 1.25','2027-01-01','not cash','cannot be withdrawn','The Bago Team']) expect(email.body).toContain(text);
+  expect(email.body.split(/\s+/).length).toBeLessThan(80);
+  expect(email.body).not.toContain('NGN 2000');
 });
 it('enqueues the email transactionally and only once per granted credit', async () => {
   const client = {query:vi.fn().mockResolvedValueOnce({rows:[{email:'person@example.test'}]}).mockResolvedValue({rows:[]})};
