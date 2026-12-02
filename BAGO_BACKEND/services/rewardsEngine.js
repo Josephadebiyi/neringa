@@ -19,7 +19,7 @@ import { findReferralActivity } from './referralActivity.js';
 //     the campaign currency, which rules out cross-currency arbitrage.
 //   * Escrow funds and partner earnings are never touched.
 
-import { enqueueWelcomeCreditEmail } from './rewardEmailOutbox.js';
+import { enqueueWelcomeCreditEmail, enqueueBonusPausedEmail } from './rewardEmailOutbox.js';
 import { referralMilestoneEligible, isRealSpendFunding } from './referralEligibility.js';
 import { query, queryOne, withTransaction } from '../lib/postgres/db.js';
 import { isFeatureEnabled } from './featureFlags.js';
@@ -185,7 +185,10 @@ async function grantCredit(client, campaign, { userId, kind, amount, key, reques
   const userCurrency = await userRewardCurrency(client, userId, campaign.currency);
   const rate = await rateBetween(campaign.currency, userCurrency);
   const { reservation } = await reserveBudget(client, campaign, { userId, kind, amount, key });
-  if (!reservation) return { granted: false, reason: 'budget_exhausted' };
+  if (!reservation) {
+    if(kind==='welcome_credit')await enqueueBonusPausedEmail(client,campaign,userId,kind);
+    return {granted:false,reason:'budget_exhausted'};
+  }
 
   const expiresAt = campaign.credit_expiry_days > 0
     ? new Date(Date.now() + campaign.credit_expiry_days * 86_400_000)
@@ -432,7 +435,7 @@ async function grantReferralMilestones(client, campaign, referredId, requestId =
         const { reservation } = await reserveBudget(client, campaign, {
           userId: referrerId, kind: 'referral_cash', amount: cash, key: `referral:${referredId}:${m.key}`,
         });
-        if (!reservation) { out.push({ key: m.key, granted: false, reason: 'budget_exhausted' }); continue; }
+        if (!reservation) { await enqueueBonusPausedEmail(client,campaign,referrerId,'referral_cash'); out.push({ key: m.key, granted: false, reason: 'budget_exhausted' }); continue; }
         const held = referrer.rows[0]?.kyc_status !== 'approved';
         const inserted = await client.query(
           `INSERT INTO public.referral_milestone_rewards

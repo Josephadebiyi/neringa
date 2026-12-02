@@ -260,6 +260,8 @@ async function runMigrations() {
   // alert queue. Older migration failures remain visible to operators.
   await pgQuery('SELECT id FROM public.operational_incidents LIMIT 0');
   await pgQuery('SELECT id FROM public.reward_email_outbox LIMIT 0');
+  await pgQuery('SELECT first_kyc_approved_at FROM public.profiles LIMIT 0');
+  await pgQuery('SELECT welcome_budget_total,referral_budget_total,welcome_max_users,eligible_kyc_from FROM public.reward_campaigns LIMIT 0');
   await pgQuery('SELECT id FROM public.shipment_reviews LIMIT 0');
   await pgQuery('SELECT request_id FROM public.trip_reviews LIMIT 0');
   for (const file of failures) await reportIncident({source: 'migration', code: file,

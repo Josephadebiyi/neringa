@@ -23,6 +23,10 @@ const handle = (fn) => async (req, res) => {
     if (req.params.id && !UUID.test(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid id.' });
     res.json({ success: true, data: await fn(req) });
   } catch (error) {
+    if (['42703','42P01'].includes(error.code) && req.originalUrl.includes('/rewards-monitoring')) {
+      console.error(`bago2 admin reward schema unavailable: ${error.code}`);
+      return res.status(409).json({success:false,code:'REWARDS_SCHEMA_NOT_READY',message:'Rewards setup is incomplete. Deploy the latest backend and run the reward schema repair, then refresh this page.'});
+    }
     const status = error.statusCode || 500;
     if (status >= 500) console.error(`bago2 admin ${req.method} ${req.originalUrl}:`, error);
     res.status(status).json({ success: false, code: error.code, message: status >= 500 ? 'Something went wrong.' : error.message });

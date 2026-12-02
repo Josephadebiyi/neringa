@@ -9,17 +9,17 @@ DO $$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='profiles' AND column_name='first_kyc_approved_at') THEN
   ALTER TABLE public.profiles ADD COLUMN first_kyc_approved_at timestamptz;
   UPDATE public.profiles SET first_kyc_approved_at=kyc_verified_at
-   WHERE kyc_verified_at IS NOT NULL AND kyc_status IN ('approved','verified','completed');
+   WHERE kyc_verified_at IS NOT NULL AND kyc_status::text IN ('approved','verified','completed');
  END IF;
 END $$;
 CREATE OR REPLACE FUNCTION public.preserve_first_kyc_approval() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' AND OLD.first_kyc_approved_at IS NOT NULL THEN
   NEW.first_kyc_approved_at=OLD.first_kyc_approved_at;
- ELSIF NEW.kyc_status IN ('approved','verified','completed') THEN
+ ELSIF NEW.kyc_status::text IN ('approved','verified','completed') THEN
   IF TG_OP='INSERT' THEN
    NEW.first_kyc_approved_at=COALESCE(NEW.first_kyc_approved_at,NEW.kyc_verified_at,now());
-  ELSIF OLD.kyc_status IN ('approved','verified','completed') THEN
+  ELSIF OLD.kyc_status::text IN ('approved','verified','completed') THEN
    NEW.first_kyc_approved_at=COALESCE(OLD.first_kyc_approved_at,OLD.kyc_verified_at);
   ELSE
    NEW.first_kyc_approved_at=COALESCE(OLD.first_kyc_approved_at,NEW.kyc_verified_at,now());

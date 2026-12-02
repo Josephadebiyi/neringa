@@ -4,7 +4,8 @@ import { isFeatureEnabled } from './featureFlags.js';
 import { toCountryCode } from './countryCodes.js';
 
 // Keep every currency separate: these are ledger amounts, never display-only FX.
-export async function rewardBalances(userId = null) {
+export async function rewardBalances(userId = null, db = {query}) {
+  const query = db.query;
   const credits = await query(`SELECT currency,
     COALESCE(SUM(amount) FILTER (WHERE amount > 0 AND kind NOT IN ('redemption_reversal')),0) AS issued,
     COALESCE(SUM(amount) FILTER (WHERE kind = 'welcome_credit'),0) AS welcome_issued,
@@ -35,11 +36,12 @@ export async function rewardUsers({ search = '', page = 1 } = {}) {
   return { users: result.rows, page, pageSize: 25, total: result.rows[0]?.total || 0 };
 }
 
-export async function rewardUserDetail(id) {
+export async function rewardUserDetail(id, db = {query}) {
+  const query = db.query;
   const profile = await query(`SELECT id, first_name, last_name, email, country, kyc_status, first_kyc_approved_at, referral_code FROM public.profiles WHERE id=$1`, [id]);
   if (!profile.rows.length) throw Object.assign(new Error('User not found.'), { statusCode: 404 });
   const [balances, wallet, entries, checkouts, referrals, transactions] = await Promise.all([
-    rewardBalances(id),
+    rewardBalances(id,db),
     query('SELECT currency, available_balance, escrow_balance FROM public.wallet_accounts WHERE user_id=$1', [id]),
     query('SELECT id, kind, amount, remaining, currency, status, request_id, expires_at, created_at FROM public.reward_credit_entries WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200', [id]),
     query(`SELECT checkout_ref, request_id, currency, total_amount, credit_amount, wallet_amount, charge_amount, status, created_at FROM public.checkout_fundings WHERE user_id=$1 AND credit_amount>0 ORDER BY created_at DESC, id LIMIT 200`, [id]),

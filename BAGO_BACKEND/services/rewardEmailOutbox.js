@@ -22,6 +22,18 @@ export async function enqueueWelcomeCreditEmail(client, entry, campaign, userId)
     VALUES ($1,$2,$3,$4) ON CONFLICT (idempotency_key) DO NOTHING`, [`welcome-credit:${entry.id}`, profile.email, message.subject, message.body]);
 }
 
+// One email per user, campaign and paused bonus type; never mention funding.
+export async function enqueueBonusPausedEmail(client,campaign,userId,kind) {
+  const profile=(await client.query('SELECT email FROM public.profiles WHERE id=$1',[userId])).rows[0];
+  if(!profile?.email)return;
+  const label=kind==='welcome_credit'?'welcome':'referral';
+  await client.query(`INSERT INTO public.reward_email_outbox(idempotency_key,recipient,subject,body)
+    VALUES($1,$2,$3,$4) ON CONFLICT(idempotency_key) DO NOTHING`,[
+    `bonus-paused:${campaign.id}:${kind}:${userId}`,profile.email,`Bago ${label} bonus is currently paused`,
+    `Hi there,\n\nOur ${label} bonus is currently paused. Rewards you've already earned remain subject to their existing terms.\n\nThank you for being part of Bago.\nThe Bago Team`,
+  ]);
+}
+
 export async function dispatchRewardEmails() {
   const token = randomUUID();
   const due = await query(`WITH due AS (SELECT id FROM public.reward_email_outbox
@@ -38,7 +50,12 @@ export async function dispatchRewardEmails() {
     } catch {
       const exhausted = email.attempts >= 6;
       await query(`UPDATE public.reward_email_outbox SET status = $3, next_attempt_at = now() + ($4 * interval '1 millisecond'), lease_until = NULL WHERE id = $1 AND claim_token = $2`, [email.id, token, exhausted ? 'failed' : 'pending', retryDelayMs(email.attempts)]);
-      if (exhausted) await reportIncident({source: 'email', code: 'welcome_bonus_email_failed', entityId: email.id, summary: 'A welcome-bonus email could not be delivered after retries.', action: 'Check email provider configuration and delivery logs; confirm the credit exists and contact the customer through verified support channels.'});
+      if (exhausted) {
+        const paused = email.idempotency_key?.startsWith('bonus-paused:');
+        await reportIncident({source:'email',code:paused?'bonus_pause_email_failed':'welcome_bonus_email_failed',entityId:email.id,
+          summary:paused?'A bonus-status email could not be delivered after retries.':'A welcome-bonus email could not be delivered after retries.',
+          action:paused?'Check email provider configuration, delivery logs and the queued bonus-status email.':'Check email provider configuration and delivery logs; confirm the credit exists and contact the customer through verified support channels.'});
+      }
     }
   }
   return due.rows.length;

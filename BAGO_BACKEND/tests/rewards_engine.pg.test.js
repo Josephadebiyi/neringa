@@ -131,6 +131,41 @@ d('rewards engine (Postgres)', () => {
     expect((await q(`SELECT COUNT(DISTINCT user_id)::int AS count,SUM(amount) AS total FROM public.campaign_reservations WHERE kind='welcome_credit'`))[0]).toMatchObject({count:500,total:'1000000.00'});
   });
 
+  it('repairs a missing first-approval column with enum KYC statuses and preserves unknown legacy dates',async()=>{
+    const sql=await readFile(new URL('../migrations/20261202_rewards_campaign_limits.sql',import.meta.url),'utf8');
+    await q(`DROP TRIGGER preserve_first_kyc_approval ON public.profiles`);
+    await q(`ALTER TABLE public.profiles DROP COLUMN first_kyc_approved_at`);
+    await q(`CREATE TYPE public.test_kyc_status AS ENUM('not_started','pending','approved','declined','blocked_duplicate')`);
+    await q(`ALTER TABLE public.profiles ALTER COLUMN kyc_status DROP DEFAULT`);
+    await q(`ALTER TABLE public.profiles ALTER COLUMN kyc_status TYPE public.test_kyc_status USING kyc_status::public.test_kyc_status`);
+    try {
+      const old=(await q(`INSERT INTO public.profiles(country,email,kyc_status,kyc_verified_at) VALUES('NG','enum-old@example.test','approved','2026-11-20T12:00Z') RETURNING id`))[0];
+      const unknown=(await q(`INSERT INTO public.profiles(country,email,kyc_status) VALUES('NG','enum-unknown@example.test','approved') RETURNING id`))[0];
+      await q(sql);
+      expect((await q(`SELECT first_kyc_approved_at FROM public.profiles WHERE id=$1`,[old.id]))[0].first_kyc_approved_at.toISOString()).toBe('2026-11-20T12:00:00.000Z');
+      await q(`UPDATE public.profiles SET kyc_verified_at=now() WHERE id=$1`,[unknown.id]);
+      await q(sql);
+      expect((await q(`SELECT first_kyc_approved_at FROM public.profiles WHERE id=$1`,[unknown.id]))[0].first_kyc_approved_at).toBeNull();
+      await q(`UPDATE public.profiles SET kyc_verified_at=now(),first_kyc_approved_at=now() WHERE id=$1`,[old.id]);
+      expect((await q(`SELECT first_kyc_approved_at FROM public.profiles WHERE id=$1`,[old.id]))[0].first_kyc_approved_at.toISOString()).toBe('2026-11-20T12:00:00.000Z');
+    } finally {
+      await q(`ALTER TABLE public.profiles ALTER COLUMN kyc_status TYPE text USING kyc_status::text`);
+      await q(`ALTER TABLE public.profiles ALTER COLUMN kyc_status SET DEFAULT 'not_started'`);
+      await q(`DROP TYPE public.test_kyc_status`);
+    }
+  });
+
+  it('queues one short paused email per user and never mentions campaign funds',async()=>{
+    await q(`UPDATE public.reward_campaigns SET welcome_budget_total=0`);
+    const id=await user();
+    await engine.onKycApproved(id);await engine.onKycApproved(id);
+    const emails=await q(`SELECT * FROM public.reward_email_outbox`);
+    expect(emails).toHaveLength(1);
+    expect(emails[0].subject).toBe('Bago welcome bonus is currently paused');
+    expect(emails[0].body).not.toMatch(/budget|fund|1000000|2000000/i);
+    expect((await q(`SELECT * FROM public.reward_credit_entries`))).toHaveLength(0);
+  });
+
   it('excludes earlier first approvals even after KYC is repeated',async()=>{
     await q(`UPDATE public.reward_campaigns SET eligible_kyc_from='2026-11-29T23:00:00Z'`);
     const old=(await q(`INSERT INTO public.profiles(country,email,kyc_status,kyc_verified_at) VALUES('NG','old@example.test','approved','2026-11-29T22:59:59Z') RETURNING id`))[0];
