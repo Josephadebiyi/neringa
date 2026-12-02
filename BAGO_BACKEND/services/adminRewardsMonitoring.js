@@ -40,14 +40,18 @@ export async function rewardUserDetail(id, db = {query}) {
   const query = db.query;
   const profile = await query(`SELECT id, first_name, last_name, email, country, kyc_status, first_kyc_approved_at, referral_code FROM public.profiles WHERE id=$1`, [id]);
   if (!profile.rows.length) throw Object.assign(new Error('User not found.'), { statusCode: 404 });
-  const [balances, wallet, entries, checkouts, referrals, transactions] = await Promise.all([
-    rewardBalances(id,db),
-    query('SELECT currency, available_balance, escrow_balance FROM public.wallet_accounts WHERE user_id=$1', [id]),
-    query('SELECT id, kind, amount, remaining, currency, status, request_id, expires_at, created_at FROM public.reward_credit_entries WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200', [id]),
-    query(`SELECT checkout_ref, request_id, currency, total_amount, credit_amount, wallet_amount, charge_amount, status, created_at FROM public.checkout_fundings WHERE user_id=$1 AND credit_amount>0 ORDER BY created_at DESC, id LIMIT 200`, [id]),
-    query(`SELECT r.id, r.referred_id, p.first_name, p.last_name, p.email, r.milestone_key, r.amount, r.currency, r.status, r.trigger_request_id, r.created_at FROM public.referral_milestone_rewards r LEFT JOIN public.profiles p ON p.id=r.referred_id WHERE r.referrer_id=$1 ORDER BY r.created_at DESC, r.id LIMIT 200`, [id]),
-    query(`SELECT id, type, amount, currency, status, description, request_id, created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]),
-  ]);
+  const reads = [
+    () => rewardBalances(id,db),
+    () => query('SELECT currency, available_balance, escrow_balance FROM public.wallet_accounts WHERE user_id=$1', [id]),
+    () => query('SELECT id, kind, amount, remaining, currency, status, request_id, expires_at, created_at FROM public.reward_credit_entries WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200', [id]),
+    () => query(`SELECT checkout_ref, request_id, currency, total_amount, credit_amount, wallet_amount, charge_amount, status, created_at FROM public.checkout_fundings WHERE user_id=$1 AND credit_amount>0 ORDER BY created_at DESC, id LIMIT 200`, [id]),
+    () => query(`SELECT r.id, r.referred_id, p.first_name, p.last_name, p.email, r.milestone_key, r.amount, r.currency, r.status, r.trigger_request_id, r.created_at FROM public.referral_milestone_rewards r LEFT JOIN public.profiles p ON p.id=r.referred_id WHERE r.referrer_id=$1 ORDER BY r.created_at DESC, r.id LIMIT 200`, [id]),
+    () => query(`SELECT id, type, amount, currency, status, description, request_id, created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]),
+  ];
+  const results = [];
+  if (db.serial) { for (const read of reads) results.push(await read()); }
+  else results.push(...await Promise.all(reads.map(read => read())));
+  const [balances, wallet, entries, checkouts, referrals, transactions] = results;
   const friends = await query(`SELECT id, first_name, last_name, email, kyc_status, created_at FROM public.profiles WHERE referred_by=$1 ORDER BY created_at DESC, id LIMIT 200`, [id]);
   const welcome = await query("SELECT COUNT(*)::int AS count FROM public.reward_credit_entries WHERE user_id=$1 AND kind='welcome_credit'", [id]);
   let welcomeStatus = welcome.rows[0].count > 0 ? 'Granted — see credit balance and expiry below.' : profile.rows[0].kyc_status !== 'approved' ? 'Not granted: approved identity verification (KYC) is required.' : 'No welcome grant recorded. Check rewards feature flag, active market campaign, budget and KYC event processing. This is not a cash wallet balance.';

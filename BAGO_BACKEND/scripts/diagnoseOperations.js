@@ -19,7 +19,7 @@ try {
   const id=process.argv[userArg+1];
   if(!/^[a-f0-9-]{36}$/i.test(id||''))throw Error('Invalid user ID.');
   await client.query('SAVEPOINT reward_check');
-  try {const detail=await rewardUserDetail(id,{query:(sql,params)=>client.query(sql,params)});rewardCheck={ok:true,userId:id,welcomeStatus:detail.welcomeStatus};}
+  try {const detail=await rewardUserDetail(id,{serial:true,query:(sql,params)=>client.query(sql,params)});rewardCheck={ok:true,userId:id,welcomeStatus:detail.welcomeStatus};}
   catch(error) {await client.query('ROLLBACK TO SAVEPOINT reward_check');rewardCheck={ok:false,code:error.code||null,message:String(error.message).replace(/(?:postgres(?:ql)?|https?):\/\/[^\s]+/gi,'[redacted]').slice(0,300)};}
  }
  const admins=(await client.query("SELECT COUNT(*)::int AS count FROM public.admin_users WHERE is_active=true AND role='SUPER_ADMIN' AND email IS NOT NULL")).rows[0];
