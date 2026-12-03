@@ -32,6 +32,7 @@ try {
     'migrations/20261128_bago2_foundations.sql',
     'migrations/20261129_checkout_funding.sql',
     'migrations/20261129_reward_email_outbox.sql',
+    'migrations/20261129_operational_incidents.sql',
     'migrations/20261130_local_trips_live_tracking.sql',
     'migrations/20261130_referral_activity_requirement.sql',
     'migrations/20261201_rewards_multi_currency.sql',

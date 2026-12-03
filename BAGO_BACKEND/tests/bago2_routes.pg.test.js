@@ -85,6 +85,21 @@ d('Bago 2.0 routes', () => {
     expect((await call('/api/bago/v2/vehicles')).status).toBe(401);
   });
 
+  it('acknowledges and resolves incidents with admin permissions and persists resolution metadata',async()=>{
+    const id=(await q(`INSERT INTO public.operational_incidents(fingerprint,source,code,summary,action) VALUES(gen_random_uuid()::text,'test','test','Fixture incident','Verify resolution') RETURNING id`))[0].id;
+    const path=`/api/Adminbaggo/v2/incidents/${id}`;
+    try {
+      expect((await call(path,{method:'PATCH',body:{status:'resolved'}})).status).toBe(401);
+      expect((await call(path,{admin:'support',method:'PATCH',body:{status:'resolved'}})).status).toBe(403);
+      expect((await call(path,{admin:'super',method:'PATCH',body:{status:'completed'}})).status).toBe(400);
+      expect((await call(path,{admin:'super',method:'PATCH',body:{status:'acknowledged'}})).body.data.status).toBe('acknowledged');
+      const resolved=await call(path,{admin:'super',method:'PATCH',body:{status:'resolved'}});
+      expect(resolved.status).toBe(200);expect(resolved.body.data.status).toBe('resolved');
+      expect(resolved.body.data.resolved_at).toBeTruthy();expect(resolved.body.data.resolved_by).toBeTruthy();
+      expect((await q('SELECT status FROM public.operational_incidents WHERE id=$1',[id]))[0].status).toBe('resolved');
+    }finally{await q('DELETE FROM public.operational_incidents WHERE id=$1',[id]);}
+  });
+
   it('protects reward monitoring and rejects invalid or missing users', async () => {
     const path = '/api/Adminbaggo/v2/rewards-monitoring';
     expect((await call(path)).status).toBe(401);

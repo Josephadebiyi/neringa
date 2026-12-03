@@ -7,6 +7,7 @@ import { bizumReturnPage, createBizumCheckoutSession, createStripePaymentIntent,
 import express from 'express';
 import { securityHeaders } from './middleware/securityHeaders.js';
 import cors from 'cors';
+import { apiCorsOptions } from './middleware/apiCors.js';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -319,20 +320,7 @@ app.get('/.well-known/apple-developer-merchantid-domain-association', async (_re
 });
 
 // ✅ Middleware setup
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (mobile apps, Postman) and listed origins
-      if (!origin || allowedOrigins.has(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error(`CORS: origin ${origin} not allowed`), false);
-    },
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Fingerprint', 'X-Platform'],
-  })
-);
+app.use(cors(apiCorsOptions(allowedOrigins)));
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
