@@ -6,6 +6,8 @@ import 'package:shimmer/shimmer.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
 import '../../../shared/utils/name_formatter.dart';
+import '../../../shared/utils/user_currency_helper.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../../../shared/utils/status_formatter.dart';
 import '../models/trip_model.dart';
 
@@ -27,6 +29,11 @@ class TripTicketCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final quote = trip.senderListingQuote;
+    final paymentCurrency = UserCurrencyHelper.paymentCurrency(ref.watch(authProvider).user);
+    final listingPrice = quote != null && quote['currency'] == paymentCurrency && quote['amount'] is num
+        ? '${quote['currency']} ${(quote['amount'] as num).toStringAsFixed(2)}/kg'
+        : authoritativeSenderPrice;
     final from = _cityLabel(trip.fromLocation);
     final to = _cityLabel(trip.toLocation);
     final fromCode = _codeFor(from);
@@ -92,13 +99,13 @@ class TripTicketCard extends ConsumerWidget {
                             ),
                           ),
                         ),
-                        if (!ownerView && authoritativeSenderPrice == null)
+                        if (!ownerView && listingPrice == null)
                           const _PriceShimmer()
                         else
                           Text(
                             ownerView
                                 ? '${trip.currency} ${trip.pricePerKg.toStringAsFixed(0)}/kg'
-                                : authoritativeSenderPrice!,
+                                : listingPrice!,
                             style: AppTextStyles.h3.copyWith(
                               color: AppPalette.of(context).black,
                               fontWeight: FontWeight.w900,

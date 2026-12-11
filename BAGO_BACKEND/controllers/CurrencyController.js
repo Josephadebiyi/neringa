@@ -257,6 +257,7 @@ export const buildShipmentCheckoutPreview = async ({
   senderCurrency,
   declaredValue = 0,
   insurance = false,
+  listingTrip = null,
 }) => {
     const numericWeight = Number(weight);
     const numericDeclaredValue = Number(declaredValue || 0);
@@ -271,7 +272,7 @@ export const buildShipmentCheckoutPreview = async ({
       throw error;
     }
 
-    const trip = await getTripById(tripId);
+    const trip = listingTrip || await getTripById(tripId);
     if (!trip?.id || !trip?.userId) {
       const error = new Error('Trip not found.');
       error.statusCode = 404;

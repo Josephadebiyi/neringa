@@ -1,3 +1,4 @@
+import { prepareListingQuotes } from '../../services/tripListingQuotes.js';
 import { routeKind, requiresTripProof } from '../../lib/trips/tripRules.js';
 import { query, queryOne } from '../../lib/postgres/db.js';
 import { sendPushNotification } from '../../services/pushNotificationService.js';
@@ -267,6 +268,7 @@ export const updateTripStatus = async (req, res) => {
     const tripRow = await queryOne(`${adminTripSelect} where t.id = $1`, [id]);
     const trip = normalizeTrip(tripRow);
 
+    if (nextStatus === 'active') await prepareListingQuotes([trip]);
     const userEmail = trip.user?.email;
     const userName = trip.user?.firstName || 'Traveler';
 
@@ -438,6 +440,7 @@ export const updateTripStatusBatch = async (req, res) => {
 
     const rows = await query(`${adminTripSelect} where t.id = any($1::uuid[]) order by t.departure_date`, [ids]);
     const trips = rows.rows.map(normalizeTrip);
+    if (nextStatus === 'active') await prepareListingQuotes(trips.filter(t => t.status === 'active'));
     const first = trips[0];
     const userEmail = first?.user?.email;
     const userName = first?.user?.firstName || 'Traveler';

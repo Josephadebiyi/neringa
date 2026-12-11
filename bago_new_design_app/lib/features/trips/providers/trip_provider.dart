@@ -1,3 +1,4 @@
+import '../../../shared/utils/user_currency_helper.dart';
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -142,7 +143,8 @@ class TripNotifier extends Notifier<TripState> {
     state = state.copyWith(isSearching: !silent, clearError: true);
     try {
       final results =
-          await _service.searchTrips(from: from, to: to, date: date);
+          await _service.searchTrips(from: from, to: to, date: date,
+            senderCurrency: UserCurrencyHelper.paymentCurrency(ref.read(authProvider).user));
       final currentUserId = ref.read(authProvider).user?.id;
       final visibleResults = currentUserId == null || currentUserId.isEmpty
           ? results

@@ -103,6 +103,7 @@ class TripService {
     String? from,
     String? to,
     String? date,
+    String? senderCurrency,
   }) async {
     try {
       Map<String, String> splitLocation(String? value) {
@@ -134,6 +135,7 @@ class TripService {
       }
 
       final queryParameters = <String, dynamic>{
+        if (senderCurrency != null) 'senderCurrency': senderCurrency,
         ...splitLocation(from),
         ...splitDestination(to),
         if (date != null && date.trim().isNotEmpty) 'date': date.trim(),

@@ -88,10 +88,14 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
   Future<void> _fetchSenderPrices(List<TripModel> results) async {
     if (_senderPricesFetched) return;
     _senderPricesFetched = true;
-    final currency = UserCurrencyHelper.resolve(ref.read(authProvider).user);
+    final currency = UserCurrencyHelper.paymentCurrency(ref.read(authProvider).user);
     if (currency.isEmpty) return;
 
     final entries = await Future.wait(results.map((trip) async {
+      final embedded = trip.senderListingQuote;
+      if (embedded != null && embedded['currency'] == currency && embedded['amount'] is num) {
+        return MapEntry(trip.id, _SenderPriceQuote(currency, (embedded['amount'] as num).toDouble()));
+      }
       final key = '${trip.id}|${trip.pricePerKg}|${trip.currency}|$currency';
       final cached = _quoteCache[key];
       if (cached != null && DateTime.now().difference(cached.at) < const Duration(minutes: 10)) {

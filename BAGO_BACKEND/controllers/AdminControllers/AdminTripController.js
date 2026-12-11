@@ -1,3 +1,4 @@
+import { prepareListingQuotes } from '../../services/tripListingQuotes.js';
 import crypto from 'crypto';
 import cloudinary from 'cloudinary';
 import { findProfileById } from '../../lib/postgres/profiles.js';
@@ -99,6 +100,7 @@ export const createTripForBusiness = async (req, res, next) => {
       });
       // createTripRecord already returns the fully hydrated trip — no need
       // to re-fetch it, which would double the round trips for a bulk post.
+      await prepareListingQuotes([trip]);
       createdTrips.push(trip);
     }
 
@@ -184,6 +186,7 @@ export const createBusinessServiceForBusiness = async (req, res, next) => {
       status: 'active',
     });
 
+    await prepareListingQuotes([service]);
     res.status(201).json({
       message: `Service created and is live on ${business.tradingName || business.companyName || 'the business'}'s account.`,
       service,

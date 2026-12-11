@@ -26,6 +26,7 @@ class TripModel {
   final String createdAt;
   final String updatedAt;
   final String? carrierName;
+  final Map<String, dynamic>? senderListingQuote;
   final bool carrierIsBusiness;
   final String? carrierAvatar;
   final String? carrierBio;
@@ -68,6 +69,7 @@ class TripModel {
     required this.createdAt,
     required this.updatedAt,
     this.carrierName,
+    this.senderListingQuote,
     this.carrierIsBusiness = false,
     this.carrierAvatar,
     this.carrierBio,
@@ -195,6 +197,9 @@ class TripModel {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       carrierName: carrierName ?? this.carrierName,
+      senderListingQuote: (pricePerKg != null && pricePerKg != this.pricePerKg) ||
+              (currency != null && currency != this.currency)
+          ? null : senderListingQuote,
       carrierIsBusiness: carrierIsBusiness,
       carrierAvatar: carrierAvatar ?? this.carrierAvatar,
       carrierBio: carrierBio ?? this.carrierBio,
@@ -258,6 +263,8 @@ class TripModel {
       createdAt: json['createdAt']?.toString() ?? '',
       updatedAt: json['updatedAt']?.toString() ?? '',
       carrierIsBusiness: (user?['accountType'] ?? user?['account_type']) == 'company',
+      senderListingQuote: json['senderListingQuote'] is Map
+          ? Map<String, dynamic>.from(json['senderListingQuote'] as Map) : null,
       carrierName: user != null
           ? ((user['accountType'] ?? user['account_type']) == 'company'
               ? (user['tradingName'] ?? user['trading_name'] ?? user['companyName'] ?? user['company_name'] ?? user['name'] ?? 'Business').toString()

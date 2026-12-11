@@ -1,3 +1,4 @@
+import { attachListingQuotes } from '../services/tripListingQuotes.js';
 import { searchTravelerTrips } from '../lib/postgres/shipping.js';
 
 export const getTravelers = async (req, res) => {
@@ -26,6 +27,9 @@ export const getTravelers = async (req, res) => {
       toCountry: explicitToCountry || toParts.country,
       date: date || null,
     });
+
+    try { await attachListingQuotes(trips, req.query.senderCurrency); }
+    catch (error) { console.warn('Search listing quote cache unavailable:', error.message); }
 
     return res.status(200).json({
       message: trips.length ? 'Successfully retrieved travelers' : 'No travelers found',
