@@ -12,7 +12,7 @@ export const getTravelers = async (req, res) => {
     const splitLocation = (value) => {
       if (!value) return { city: '', country: '' };
       const parts = value.split(',').map((part) => part.trim()).filter(Boolean);
-      return { city: parts[0] || '', country: parts.slice(1).join(', ') || '' };
+      return { city: parts[0] || '', country: (parts.length > 1 ? parts.at(-1) : '') };
     };
 
     const fromParts = splitLocation(rawFrom);

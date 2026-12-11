@@ -111,7 +111,7 @@ class TripService {
         final parts = raw.split(',');
         final city = parts.first.trim();
         final country =
-            parts.length > 1 ? parts.sublist(1).join(',').trim() : '';
+            parts.length > 1 ? parts.last.trim() : '';
         return {
           if (raw.isNotEmpty) 'from': raw,
           if (city.isNotEmpty) 'fromLocation': raw,
@@ -125,7 +125,7 @@ class TripService {
         final parts = raw.split(',');
         final city = parts.first.trim();
         final country =
-            parts.length > 1 ? parts.sublist(1).join(',').trim() : '';
+            parts.length > 1 ? parts.last.trim() : '';
         return {
           if (raw.isNotEmpty) 'to': raw,
           if (city.isNotEmpty) 'toLocation': raw,
