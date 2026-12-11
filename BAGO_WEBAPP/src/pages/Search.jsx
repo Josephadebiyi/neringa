@@ -411,7 +411,9 @@ export default function Search() {
                                 _id: trip._id || trip.id,
                                 userId: trip.userId || trip.user,
                                 travelerId: trip.travelerId || trip.userId || trip.user,
-                                firstName: traveler?.name || traveler?.firstName || t('traveler'),
+                                firstName: (traveler?.accountType ?? traveler?.account_type) === 'company'
+                                    ? (traveler?.tradingName?.trim() || traveler?.companyName?.trim() || traveler?.name || 'Business')
+                                    : ((traveler?.firstName || traveler?.name)?.trim().split(/\s+/)[0] || t('traveler')),
                                 origin: trip.fromLocation,
                                 destination: trip.toLocation,
                                 departureDate: trip.departureDate || trip.date || trip.departure_date,

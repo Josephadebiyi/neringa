@@ -76,12 +76,14 @@ class TripTicketCard extends ConsumerWidget {
                         Expanded(
                           child: Text(
                             trip.isBusinessService && !ownerView
-                                ? '${trip.serviceName ?? tr('Service')} · ${NameFormatter.firstNameOnly(trip.carrierName, fallback: 'Business')}'
+                                ? '${trip.serviceName ?? tr('Service')} · ${trip.carrierName ?? 'Business'}'
                                 : ownerView && tripNumber.isNotEmpty
                                     ? '${tr('Trip')} #$tripNumber · ${isHistory ? tr('History') : tr(formatTripStatusLabel(trip.status))}'
                                     : ownerView
                                         ? tr(formatTripStatusLabel(trip.status))
-                                        : NameFormatter.firstNameOnly(
+                                        : trip.carrierIsBusiness
+                                            ? (trip.carrierName ?? 'Business')
+                                            : NameFormatter.firstNameOnly(
                                             trip.carrierName,
                                             fallback: 'Traveler',
                                           ),

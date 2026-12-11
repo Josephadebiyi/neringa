@@ -27,6 +27,7 @@ class TripModel {
   final String createdAt;
   final String updatedAt;
   final String? carrierName;
+  final bool carrierIsBusiness;
   final String? carrierAvatar;
   final String? carrierBio;
   final double? escrowBalance;
@@ -68,6 +69,7 @@ class TripModel {
     required this.createdAt,
     required this.updatedAt,
     this.carrierName,
+    this.carrierIsBusiness = false,
     this.carrierAvatar,
     this.carrierBio,
     this.escrowBalance,
@@ -194,6 +196,7 @@ class TripModel {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       carrierName: carrierName ?? this.carrierName,
+      carrierIsBusiness: carrierIsBusiness,
       carrierAvatar: carrierAvatar ?? this.carrierAvatar,
       carrierBio: carrierBio ?? this.carrierBio,
       escrowBalance: escrowBalance ?? this.escrowBalance,
@@ -255,8 +258,11 @@ class TripModel {
           : JsonParser.parseDouble(json, 'averageRating'),
       createdAt: json['createdAt']?.toString() ?? '',
       updatedAt: json['updatedAt']?.toString() ?? '',
+      carrierIsBusiness: (user?['accountType'] ?? user?['account_type']) == 'company',
       carrierName: user != null
-          ? JsonParser.parseFullName(user)
+          ? ((user['accountType'] ?? user['account_type']) == 'company'
+              ? (user['tradingName'] ?? user['trading_name'] ?? user['companyName'] ?? user['company_name'] ?? user['name'] ?? 'Business').toString()
+              : JsonParser.parseFullName(user))
           : json['carrierName']?.toString(),
       carrierAvatar: user != null
           ? AvatarUrlParser.fromJson(user)
