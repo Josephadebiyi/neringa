@@ -182,7 +182,7 @@ class _DeviceFingerprintInterceptor extends Interceptor {
 // ---------------------------------------------------------------------------
 class _AuthInterceptor extends Interceptor {
   final _storage = StorageService.instance;
-  bool _isRefreshing = false;
+  Future<String?>? _refreshFuture;
 
   @override
   Future<void> onRequest(
@@ -220,50 +220,52 @@ class _AuthInterceptor extends Interceptor {
       return handler.next(err);
     }
 
-    // Attempt token refresh once
-    if (_isRefreshing) {
-      return handler.next(err);
-    }
-
-    _isRefreshing = true;
     try {
-      final refreshToken = await _storage.getRefreshToken();
-      if (refreshToken == null || refreshToken.isEmpty) {
-        _isRefreshing = false;
-        return handler.next(err);
+      final stored = await _storage.getAccessToken();
+      final failedToken = err.requestOptions.headers['Authorization'];
+      String? token;
+      if (stored != null && 'Bearer $stored' != failedToken) {
+        token = stored;
+      } else {
+        final pending = _refreshFuture ??= _refreshTokens();
+        try {
+          token = await pending;
+        } finally {
+          if (identical(_refreshFuture, pending)) _refreshFuture = null;
+        }
       }
-
-      final refreshDio = Dio(BaseOptions(
-        baseUrl: ApiConstants.baseUrl,
-        connectTimeout: const Duration(seconds: 10),
-        receiveTimeout: const Duration(seconds: 10),
-        sendTimeout: const Duration(seconds: 10),
-      ));
-      final refreshRes = await refreshDio.post(
-        ApiConstants.refreshToken,
-        data: {'refreshToken': refreshToken},
-      );
-
-      final data = refreshRes.data;
-      if (data is Map<String, dynamic> && data['token'] != null) {
-        final newToken = data['token'].toString();
-        final newRefresh = data['refreshToken']?.toString();
-        await _storage.saveTokens(
-          accessToken: newToken,
-          refreshToken: newRefresh ?? refreshToken,
-        );
-
-        // Retry the original request with new token
-        err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
-        final retryResponse = await refreshDio.fetch(err.requestOptions);
-        _isRefreshing = false;
-        return handler.resolve(retryResponse);
+      if (token != null) {
+        err.requestOptions.headers['Authorization'] = 'Bearer $token';
+        final retry = await Dio().fetch(err.requestOptions);
+        return handler.resolve(retry);
       }
     } catch (_) {
-      // Refresh failed — let the original 401 propagate
+      // Preserve credentials on network failures; a later request can retry.
     }
-
-    _isRefreshing = false;
     return handler.next(err);
+  }
+
+  Future<String?> _refreshTokens() async {
+    final refreshToken = await _storage.getRefreshToken();
+    if (refreshToken == null || refreshToken.isEmpty) return null;
+    final client = Dio(BaseOptions(
+      baseUrl: ApiConstants.baseUrl,
+      connectTimeout: const Duration(seconds: 30),
+      receiveTimeout: const Duration(seconds: 45),
+    ));
+    try {
+      final response = await client.post(ApiConstants.refreshToken,
+          data: {'refreshToken': refreshToken});
+      final data = response.data;
+      if (data is! Map || data['token'] == null) return null;
+      final token = data['token'].toString();
+      await _storage.saveTokens(
+        accessToken: token,
+        refreshToken: data['refreshToken']?.toString() ?? refreshToken,
+      );
+      return token;
+    } finally {
+      client.close();
+    }
   }
 }
