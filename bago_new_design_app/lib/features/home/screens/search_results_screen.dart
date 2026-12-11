@@ -38,6 +38,7 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
   bool _scoresFetched = false;
   Map<String, _SenderPriceQuote> _senderPrices = {};
   bool _senderPricesFetched = false;
+  static final _quoteCache = <String, ({_SenderPriceQuote quote, DateTime at})>{};
 
   @override
   void initState() {
@@ -91,6 +92,11 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
     if (currency.isEmpty) return;
 
     final entries = await Future.wait(results.map((trip) async {
+      final key = '${trip.id}|${trip.pricePerKg}|${trip.currency}|$currency';
+      final cached = _quoteCache[key];
+      if (cached != null && DateTime.now().difference(cached.at) < const Duration(minutes: 10)) {
+        return MapEntry(trip.id, cached.quote);
+      }
       try {
         final response = await ApiService.instance.post<Map<String, dynamic>>(
           ApiConstants.shipmentCheckoutPreview,
@@ -111,10 +117,11 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
             quotedCurrency.isEmpty) {
           return null;
         }
-        return MapEntry(
-          trip.id,
-          _SenderPriceQuote(quotedCurrency.toUpperCase(), amount.toDouble()),
-        );
+        if (!amount.isFinite || amount <= 0 || quotedCurrency.toUpperCase() != currency.toUpperCase()) return null;
+        final quote = _SenderPriceQuote(quotedCurrency.toUpperCase(), amount.toDouble());
+        if (_quoteCache.length >= 300) _quoteCache.remove(_quoteCache.keys.first);
+        _quoteCache[key] = (quote: quote, at: DateTime.now());
+        return MapEntry(trip.id, quote);
       } catch (_) {
         return null;
       }
