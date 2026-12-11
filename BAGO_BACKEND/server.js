@@ -2162,7 +2162,8 @@ app.get("/api/trips/public/:id", async (req, res) => {
       `SELECT t.id, t.user_id, t.from_location, t.from_country, t.to_location, t.to_country,
               t.departure_date, t.arrival_date, t.available_kg, t.price_per_kg,
               t.currency, t.travel_means, t.status,
-              p.first_name, p.last_name, p.rating, p.completed_trips, p.image_url
+              p.first_name, p.account_type, p.company_name, p.trading_name,
+              p.rating, p.completed_trips, p.image_url
        FROM public.trips t
        LEFT JOIN public.profiles p ON p.id = t.user_id
        WHERE t.id = $1 AND coalesce(p.is_demo_account, false) = false`,
@@ -2193,8 +2194,15 @@ app.get("/api/trips/public/:id", async (req, res) => {
         traveler: {
           _id: tripRow.user_id,
           id: tripRow.user_id,
-          firstName: tripRow.first_name,
-          name: `${tripRow.first_name || ''} ${tripRow.last_name || ''}`.trim(),
+          accountType: tripRow.account_type,
+          companyName: tripRow.company_name,
+          tradingName: tripRow.trading_name,
+          firstName: tripRow.account_type === 'company'
+            ? (tripRow.trading_name?.trim() || tripRow.company_name?.trim() || 'Bago Business')
+            : (tripRow.first_name || '').trim().split(/\s+/)[0],
+          name: tripRow.account_type === 'company'
+            ? (tripRow.trading_name?.trim() || tripRow.company_name?.trim() || 'Bago Business')
+            : (tripRow.first_name || '').trim().split(/\s+/)[0],
           rating: parseFloat(tripRow.rating) || 0,
           completedTrips: parseInt(tripRow.completed_trips) || 0,
           image: tripRow.image_url,
