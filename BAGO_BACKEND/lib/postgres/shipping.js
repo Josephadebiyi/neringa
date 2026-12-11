@@ -475,9 +475,7 @@ async function searchTravelerTripsCompat({ currentUserId, fromLocation, toLocati
   if (tripColumns.has('status')) {
     conditions.push("coalesce(t.status::text, 'active') in ('verified', 'active', 'approved', 'live')");
   }
-  if (tripColumns.has('travel_document_verified')) {
-    conditions.push('coalesce(t.travel_document_verified, false) = true');
-  }
+  // Published statuses are authoritative, including legacy approved trips.
   if (tripColumns.has('departure_date')) {
     conditions.push('date(t.departure_date) >= current_date');
   }
@@ -491,10 +489,9 @@ async function searchTravelerTripsCompat({ currentUserId, fromLocation, toLocati
 
   const addLocationFilter = ({ location, country, locationColumn, countryColumn }) => {
     const terms = [
-      location,
-      country,
-      ...(String(location || '').split(',').map((part) => part.trim())),
-      ...(String(country || '').split(',').map((part) => part.trim())),
+      // Match city/address components across neighborhoods; use country only
+      // for country-only searches so unrelated cities cannot match.
+      ...(String(location || country || '').split(',').map((part) => part.trim())),
     ]
       .map((term) => String(term || '').trim())
       .filter(Boolean);
@@ -591,7 +588,6 @@ export async function searchTravelerTrips({ currentUserId, fromLocation, toLocat
   });
   const conditions = [
     "t.status::text in ('verified', 'active', 'approved', 'live')",
-    'coalesce(t.travel_document_verified, false) = true',
     "date(t.departure_date) >= current_date",
     "greatest(0, coalesce(nullif(t.total_kg, 0), greatest(coalesce(t.available_kg, 0) + coalesce(trip_stats.sold_kg, 0) + coalesce(trip_stats.reserved_kg, 0), coalesce(t.available_kg, 0))) - coalesce(trip_stats.sold_kg, 0) - coalesce(trip_stats.reserved_kg, 0)) > 0",
     // Demo/showcase accounts must never be bookable by a real sender.
@@ -602,10 +598,9 @@ export async function searchTravelerTrips({ currentUserId, fromLocation, toLocat
 
   const addLocationFilter = ({ location, country, locationColumn, countryColumn }) => {
     const terms = [
-      location,
-      country,
-      ...(String(location || '').split(',').map((part) => part.trim())),
-      ...(String(country || '').split(',').map((part) => part.trim())),
+      // Match city/address components across neighborhoods; use country only
+      // for country-only searches so unrelated cities cannot match.
+      ...(String(location || country || '').split(',').map((part) => part.trim())),
     ]
       .map((term) => String(term || '').trim())
       .filter(Boolean);
