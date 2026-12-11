@@ -116,7 +116,9 @@ export default function TripView() {
                                 </div>
                             )}
                             <div>
-                                <p className="font-semibold text-[#012126] text-sm">{(trip.traveler?.firstName || trip.traveler?.name)?.trim().split(/\s+/)[0] || 'Bago Traveler'}</p>
+                                <p className="font-semibold text-[#012126] text-sm">{trip.traveler?.accountType === 'company'
+                                    ? (trip.traveler.tradingName?.trim() || trip.traveler.companyName?.trim() || 'Bago Business')
+                                    : ((trip.traveler?.firstName || trip.traveler?.name)?.trim().split(/\s+/)[0] || 'Bago Traveler')}</p>
                                 <div className="flex items-center gap-1 text-xs text-[#5b6b6d]">
                                     <Star size={11} className="fill-[#f5b800] text-[#f5b800]" />
                                     {trip.traveler?.rating?.toFixed(1) || 'New'} · {trip.traveler?.completedTrips || 0} trips
