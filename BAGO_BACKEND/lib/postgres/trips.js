@@ -110,7 +110,7 @@ function normalizeReviewRow(row) {
 function normalizeTripStatus(row) {
   const rawStatus = (row?.status || 'pending_admin_review').toString().toLowerCase();
   if (['active', 'verified', 'approved', 'live'].includes(rawStatus)) {
-    return row?.travel_document_verified === true ? 'active' : 'pending';
+    return 'active';
   }
   if (['pending_admin_review', 'pending_review', 'admin_review'].includes(rawStatus)) {
     return 'pending';

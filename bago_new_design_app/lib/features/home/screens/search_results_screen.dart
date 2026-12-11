@@ -204,7 +204,7 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
           ),
 
           // Count header
-          if (!state.isSearching && hasRequiredCities)
+          if (!state.isSearching && state.error == null && hasRequiredCities)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Align(
@@ -225,6 +225,25 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
                   )
                 : state.isSearching
                     ? const Center(child: AppLoading())
+                    : state.error != null
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('Could not load trips. Please try again.'),
+                                  const SizedBox(height: 12),
+                                  Text(state.error!, textAlign: TextAlign.center),
+                                  TextButton(
+                                    onPressed: () => ref.read(tripProvider.notifier).searchTrips(
+                                      from: widget.fromCity, to: widget.toCity, date: widget.date),
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
                     : results.isEmpty
                         ? _EmptyState(
                             onRefresh: () =>
