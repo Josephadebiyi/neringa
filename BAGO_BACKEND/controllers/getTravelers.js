@@ -20,8 +20,8 @@ export const getTravelers = async (req, res) => {
 
     const { trips, findUsers } = await searchTravelerTrips({
       currentUserId,
-      fromLocation: fromParts.city || rawFrom,
-      toLocation: toParts.city || rawTo,
+      fromLocation: rawFrom,
+      toLocation: rawTo,
       fromCountry: explicitFromCountry || fromParts.country,
       toCountry: explicitToCountry || toParts.country,
       date: date || null,

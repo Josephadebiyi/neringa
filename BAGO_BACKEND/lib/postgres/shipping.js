@@ -1,3 +1,4 @@
+import { locationSearchTerms } from '../trips/locationSearchTerms.js';
 import { ensureTrackingNumber } from '../../services/trackingNumber.js';
 import { randomInt } from 'crypto';
 import { query, queryOne, withTransaction } from './db.js';
@@ -496,14 +497,7 @@ async function searchTravelerTripsCompat({ currentUserId, fromLocation, toLocati
   }
 
   const addLocationFilter = ({ location, country, locationColumn, countryColumn }) => {
-    const terms = [
-      // Match city/address components across neighborhoods; use country only
-      // for country-only searches so unrelated cities cannot match.
-      ...(String(location || country || '').split(',').map((part) => part.trim())),
-    ]
-      .map((term) => String(term || '').trim())
-      .filter(Boolean);
-    const uniqueTerms = [...new Set(terms.map((term) => term.toLowerCase()))];
+    const uniqueTerms = locationSearchTerms(location, country);
     const searchableColumns = [
       tripColumns.has(locationColumn) ? `lower(coalesce(t.${locationColumn}, ''))` : null,
       tripColumns.has(countryColumn) ? `lower(coalesce(t.${countryColumn}, ''))` : null,
@@ -605,14 +599,7 @@ export async function searchTravelerTrips({ currentUserId, fromLocation, toLocat
   let index = 1;
 
   const addLocationFilter = ({ location, country, locationColumn, countryColumn }) => {
-    const terms = [
-      // Match city/address components across neighborhoods; use country only
-      // for country-only searches so unrelated cities cannot match.
-      ...(String(location || country || '').split(',').map((part) => part.trim())),
-    ]
-      .map((term) => String(term || '').trim())
-      .filter(Boolean);
-    const uniqueTerms = [...new Set(terms.map((term) => term.toLowerCase()))];
+    const uniqueTerms = locationSearchTerms(location, country);
     if (!uniqueTerms.length) return;
 
     const termClauses = [];

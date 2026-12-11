@@ -114,7 +114,7 @@ class TripService {
             parts.length > 1 ? parts.sublist(1).join(',').trim() : '';
         return {
           if (raw.isNotEmpty) 'from': raw,
-          if (city.isNotEmpty) 'fromLocation': city,
+          if (city.isNotEmpty) 'fromLocation': raw,
           if (country.isNotEmpty) 'fromCountry': country,
         };
       }
@@ -128,7 +128,7 @@ class TripService {
             parts.length > 1 ? parts.sublist(1).join(',').trim() : '';
         return {
           if (raw.isNotEmpty) 'to': raw,
-          if (city.isNotEmpty) 'toLocation': city,
+          if (city.isNotEmpty) 'toLocation': raw,
           if (country.isNotEmpty) 'toCountry': country,
         };
       }
